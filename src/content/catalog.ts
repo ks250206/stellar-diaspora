@@ -1,13 +1,9 @@
-export type Kind = "resource" | "research" | "facility" | "ship" | "policy" | "project";
-export interface Card {
-  name: string;
-  en: string;
-  kind: Kind;
-  cost: [number, number];
-  text: string;
-  art: string;
-  needs?: string;
-}
+import type { CardDefinition, CardKey, Kind, PolicyMode } from "../domain/types.ts";
+
+export type { Kind };
+export type Card = CardDefinition;
+export type Key = CardKey;
+
 export const cards = {
   industry: {
     name: "基礎工業",
@@ -16,6 +12,7 @@ export const cards = {
     cost: [1, 0],
     text: "指令拠点の工業力を 2 得る。",
     art: "industry",
+    effect: { kind: "gain", resource: { industry: 2, science: 0 } },
   },
   science: {
     name: "基礎科学",
@@ -24,14 +21,16 @@ export const cards = {
     cost: [0, 1],
     text: "指令拠点の科学力を 1 得る。",
     art: "science",
+    effect: { kind: "gain", resource: { industry: 0, science: 1 } },
   },
   shuttle: {
     name: "惑星間探査船",
     en: "Planetary Surveyor",
     kind: "ship",
     cost: [2, 0],
-    text: "太陽系内を探査。核融合推進の研究後は近傍星へ派遣可能。",
+    text: "太陽系内を探査（+2 I）。核融合・光帆推進の研究後は近傍星へ派遣可能。",
     art: "ship",
+    effect: { kind: "launch", hullId: "shuttle", solarSurveyBonus: { industry: 2, science: 0 } },
   },
   industry3: {
     name: "高効率工業",
@@ -40,6 +39,7 @@ export const cards = {
     cost: [3, 0],
     text: "指令拠点の工業力を 3 得る。",
     art: "industry",
+    effect: { kind: "gain", resource: { industry: 3, science: 0 } },
   },
   science2: {
     name: "高等研究",
@@ -48,22 +48,25 @@ export const cards = {
     cost: [0, 3],
     text: "指令拠点の科学力を 2 得る。",
     art: "science",
+    effect: { kind: "gain", resource: { industry: 0, science: 2 } },
   },
   moon: {
     name: "月面基地",
     en: "Lunar Base",
     kind: "facility",
     cost: [3, 0],
-    text: "太陽系に設置。毎ターン工業力 +1。",
+    text: "居住拠点に設置。毎ターン工業力 +1。",
     art: "habitat",
+    effect: { kind: "install", facilityId: "moon" },
   },
   mine: {
     name: "小惑星採掘",
     en: "Asteroid Mining",
     kind: "facility",
     cost: [4, 0],
-    text: "現地の工業力を毎ターン 2 生産。",
+    text: "太陽系専用。毎ターン工業力 +2。",
     art: "industry",
+    effect: { kind: "install", facilityId: "mine", solarOnly: true },
   },
   factory: {
     name: "軌道工場",
@@ -72,75 +75,124 @@ export const cards = {
     cost: [4, 0],
     text: "現地の工業力 +2 / ターン。自動造船所を解禁。",
     art: "industry",
+    effect: { kind: "install", facilityId: "factory" },
   },
   scope: {
     name: "宇宙望遠鏡",
     en: "Space Telescope",
     kind: "facility",
     cost: [3, 1],
-    text: "最寄りの未知星系 2 つを観測する。",
+    text: "最寄りの未知星系 2 つを観測する（遠隔拠点は光速で報告）。",
     art: "science",
+    effect: { kind: "install", facilityId: "scope" },
   },
   fusion: {
     name: "核融合推進",
     en: "Fusion Drive",
     kind: "research",
     cost: [2, 2],
-    text: "恒星間航行を解禁。巡航速度 0.1 c。",
+    text: "恒星間航行を解禁。全船体 0.1 c。",
     art: "drive",
+    effect: { kind: "unlock", techId: "fusion" },
+  },
+  laser: {
+    name: "レーザー通信",
+    en: "Laser Uplink",
+    kind: "research",
+    cost: [2, 2],
+    text: "通信・指令・技術伝播の処理待ちを 2 年から 0.25 年に短縮。",
+    art: "science",
+    needs: "fusion",
+    effect: { kind: "unlock", techId: "laser" },
+  },
+  laser_sail: {
+    name: "レーザーセイル",
+    en: "Laser Sail",
+    kind: "research",
+    cost: [3, 3],
+    text: "小型無人探査船を 0.2 c へ高速化（移民船・複製機は非対応）。",
+    art: "drive",
+    needs: "fusion",
+    effect: { kind: "unlock", techId: "laser_sail" },
+  },
+  antimatter: {
+    name: "反物質推進",
+    en: "Antimatter Drive",
+    kind: "research",
+    cost: [5, 5],
+    text: "全船体を 0.5 c へ高速化。先行船を追い越す後発先着が可能。",
+    art: "drive",
+    needs: "fusion",
+    effect: { kind: "unlock", techId: "antimatter" },
   },
   scout: {
     name: "恒星間探査船",
     en: "Deep Space Probe",
     kind: "ship",
     cost: [3, 1],
-    text: "未知の星系を調査し、地球へ報告を送る。",
+    text: "未知星系を調査し、地球へ報告を送る（光帆・反物質対応）。",
     art: "ship",
     needs: "fusion",
+    effect: { kind: "launch", hullId: "scout" },
   },
   colony: {
     name: "移民団",
     en: "Colony Vessel",
     kind: "ship",
     cost: [4, 0],
-    text: "調査済みの居住可能星系へ。資材と研究班を運ぶ。",
+    text: "調査済みの居住可能星系へ移住。資材と研究班を運ぶ。",
     art: "ship",
     needs: "fusion",
+    effect: { kind: "launch", hullId: "colony" },
   },
   habitat: {
     name: "オニールシリンダー",
     en: "O’Neill Cylinder",
     kind: "facility",
     cost: [6, 2],
-    text: "調査済みの星系に居住基盤と研究班を輸送。",
+    text: "不毛星系を含む調査済み星系に人工居住区を建設。",
     art: "habitat",
     needs: "fusion",
+    effect: { kind: "install", facilityId: "habitat" },
   },
   yard: {
     name: "自動造船所",
     en: "Automated Shipyard",
     kind: "facility",
     cost: [6, 2],
-    text: "工場のある星系が現地予算で探査機を建造。",
+    text: "軌道工場のある拠点が現地予算と方針で探査機・複製機を自動建造。",
     art: "industry",
     needs: "factory",
+    effect: { kind: "install", facilityId: "yard" },
   },
   probe: {
     name: "自己複製プローブ",
-    en: "Replicator",
+    en: "Replicator Probe",
     kind: "ship",
     cost: [8, 4],
-    text: "採掘・工場・知識庫・居住設備を順次展開。自立後に複製。",
+    text: "到着後に採掘→居住・知識庫→造船所を段階展開。自立後に複製。",
     art: "ship",
     needs: "yard",
+    effect: { kind: "launch", hullId: "replicator" },
   },
   archive: {
     name: "知識アーカイブ",
     en: "Knowledge Archive",
     kind: "facility",
     cost: [2, 3],
-    text: "研究班がいる拠点で知識を保存する。",
+    text: "研究班がいる拠点で知識を永久保存する。",
     art: "science",
+    effect: { kind: "install", facilityId: "archive" },
+  },
+  directive: {
+    name: "自律開拓令",
+    en: "Autonomy Directive",
+    kind: "policy",
+    cost: [3, 2],
+    text: "拠点の政策枠を 2 に拡張し、方針に従う自動行動を強化する。",
+    art: "habitat",
+    needs: "factory",
+    effect: { kind: "setPolicy", policyKind: "directive" },
   },
   charter: {
     name: "自律憲章",
@@ -150,24 +202,17 @@ export const cards = {
     text: "地球外の自立拠点を独立系統に分岐。最大 3 系統。",
     art: "habitat",
     needs: "fusion",
-  },
-  laser: {
-    name: "レーザー通信",
-    en: "Laser Uplink",
-    kind: "research",
-    cost: [2, 2],
-    text: "報告の処理待ちを 2 年から 0.25 年に短縮。",
-    art: "science",
-    needs: "fusion",
+    effect: { kind: "setPolicy", policyKind: "charter" },
   },
   swarm: {
     name: "ダイソンスウォーム計画",
     en: "Dyson Swarm",
     kind: "project",
     cost: [10, 6],
-    text: "造船所で現地材料を消費し、恒星捕集率を段階的に増やす。",
+    text: "造船所で現地材料を消費し、恒星捕集率を 1%→10%→50%→100% へ増やす。",
     art: "drive",
     needs: "yard",
+    effect: { kind: "startProject", projectId: "dyson_swarm" },
   },
   lab: {
     name: "軌道研究所",
@@ -176,11 +221,13 @@ export const cards = {
     cost: [3, 1],
     text: "現地の科学力 +1 / ターン。",
     art: "science",
+    effect: { kind: "install", facilityId: "lab" },
   },
-} as const satisfies Record<string, Card>;
-export type Key = keyof typeof cards;
-export const catalog: Record<Key, Card> = cards;
-export const kinds: Record<Kind, string> = {
+} as const satisfies Record<CardKey, CardDefinition>;
+
+export const catalog: Readonly<Record<CardKey, CardDefinition>> = cards;
+
+export const kinds: Readonly<Record<Kind, string>> = {
   resource: "資源",
   research: "技術",
   facility: "施設",
@@ -188,17 +235,13 @@ export const kinds: Record<Kind, string> = {
   policy: "政策",
   project: "計画",
 };
-export const stories = [
-  ["沈黙する文明", "赤色矮星の周囲に、誰も応答しない通信塔が並んでいる。"],
-  ["海の記憶", "氷殻の下から、潮汐周期に同期する微かな信号を受信した。"],
-  ["星間の手紙", "古い探査機の外殻に、航路を刻んだ薄い金属板がある。"],
-  ["ふたつの夜明け", "連星の間を巡る惑星に長い春が訪れた。"],
-  ["遠い方言", "開拓者の音声記録には、地球で失われた発音が残っていた。"],
-  ["鏡の海", "金属の平原が偏光した星の光を反射している。"],
-  ["漂流図書館", "軌道上の結晶格子には規則的な欠陥が並んでいる。"],
-  ["暗い庭", "薄明帯に広がる黒い膜が、ゆっくりと熱を運んでいる。"],
-  ["恒星の拍動", "恒星風の周期に、自然な揺らぎから外れた空白がある。"],
-  ["先着した影", "観測装置が、自分より古い着陸痕を発見した。"],
-  ["彗星の列", "外縁天体が不自然なほど均等な間隔で並んでいる。"],
-  ["帰還の歌", "最初の送信波が塵の雲に反射し、何世代も遅れて届いた。"],
-] as const;
+
+export const policyLabels: Readonly<
+  Record<PolicyMode, { readonly name: string; readonly desc: string }>
+> = {
+  expand: { name: "開拓", desc: "自動造船所の探査・複製派遣を優先し、クールダウンを短縮" },
+  research: { name: "研究", desc: "現地余剰工業を研究支援へ回し科学力を補強" },
+  habitat: { name: "居住", desc: "維持費の備蓄を優先し停滞を防ぐ" },
+  build: { name: "建設", desc: "ダイソンスウォームや工場・造船所の段階建設を加速" },
+  archive: { name: "保存", desc: "研究班が揃った拠点に現地予算で知識アーカイブを整備" },
+};

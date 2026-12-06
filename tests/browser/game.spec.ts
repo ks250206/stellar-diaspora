@@ -1,10 +1,12 @@
 import { test, expect, type Page } from "@playwright/test";
+
 async function advance(page: Page) {
   await page.getByRole("button", { name: "ターン終了", exact: true }).click();
   const confirm = page.getByRole("button", { name: "ターンを進める" });
   if (await confirm.isVisible()) await confirm.click();
 }
-test("project base, market, fusion, flight, receipt and offline resume", async ({
+
+test("project base, market, fusion, flight, receipt, policies, megastructures and offline resume", async ({
   page,
   context,
 }) => {
@@ -12,18 +14,36 @@ test("project base, market, fusion, flight, receipt and offline resume", async (
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto("./");
   await expect(page.getByRole("heading", { name: /文明指令室/ })).toBeVisible();
+  await expect(page.getByText("文明総生産")).toBeVisible();
+  await expect(page.getByText("推定総人口")).toBeVisible();
+
+  // Open Megastructures modal and close it
+  await page.getByRole("button", { name: "巨大構造物" }).click();
+  await expect(page.getByRole("dialog", { name: "巨大構造物" })).toBeVisible();
+  await page.getByRole("button", { name: "閉じる" }).click();
+
+  // Set local policy on Sol via System Detail modal
+  await page.getByRole("button", { name: "星系詳細" }).click();
+  const detailDialog = page.getByRole("dialog", { name: "星系詳細" });
+  await expect(detailDialog).toBeVisible();
+  await detailDialog.getByRole("button", { name: "開拓", exact: true }).click();
+  await detailDialog.getByRole("button", { name: /方針を適用/ }).click();
+  await page.getByRole("button", { name: "閉じる" }).click();
+
   for (const k of ["基礎工業", "基礎科学", "基礎科学"])
     await page.locator(".game-card").filter({ hasText: k }).first().click();
   await page.getByRole("button", { name: "カード市場", exact: true }).click();
   await page.locator(".game-card").filter({ hasText: "核融合推進" }).click();
   await expect(page.getByText("購入 1 / 2")).toBeVisible();
-  let launched = false,
-    received = false;
+
+  let launched = false;
+  let received = false;
   for (let i = 0; i < 20; i++) {
     await advance(page);
-    if (await page.getByRole("dialog", { name: "発見報告" }).isVisible()) {
+    const discovery = page.getByRole("dialog", { name: "発見報告" });
+    if (await discovery.isVisible()) {
       received = true;
-      await page.getByRole("button", { name: "長期観測" }).click();
+      await discovery.locator(".choice").first().click();
       break;
     }
     const fusion = page
@@ -38,10 +58,13 @@ test("project base, market, fusion, flight, receipt and offline resume", async (
       if (await launch.isEnabled()) {
         await launch.click();
         launched = true;
-      } else await page.getByRole("button", { name: "キャンセル" }).click();
+      } else {
+        await page.getByRole("button", { name: "キャンセル" }).click();
+      }
     }
   }
   expect(launched && received).toBeTruthy();
+
   const clock = await page.locator(".clock").innerText();
   await page.evaluate(async () => {
     await navigator.serviceWorker.ready;
@@ -54,6 +77,7 @@ test("project base, market, fusion, flight, receipt and offline resume", async (
   expect(await page.locator(".clock").innerText()).toBe(clock);
   expect(errors).toEqual([]);
 });
+
 test("mobile fallback supports keyboard card use and system selection", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await page.addInitScript(() => {
