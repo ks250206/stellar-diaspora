@@ -172,28 +172,45 @@ export function Galaxy({
             ))}
             <path d={`M${-w} 0H${w}M0 ${-h}V${h}`} strokeDasharray="2 7" opacity=".4" />
           </g>
-          {g.queue
-            .filter((e) => e.kind === "arrival" || e.kind === "notice" || e.kind === "order")
-            .map((e) => {
-              const a = points[e.from]!,
-                b = points[e.to]!;
-              return (
+          {g.flights.map((f) => {
+            const a = points[f.from]!,
+              b = points[f.to]!,
+              outbound = g.year < f.arrival;
+            const ratio = Math.min(
+              1,
+              Math.max(
+                0,
+                outbound
+                  ? (g.year - f.departure) / (f.arrival - f.departure)
+                  : 1 - (g.year - f.arrival) / (f.report - f.arrival),
+              ),
+            );
+            return (
+              <g key={f.to}>
                 <line
-                  key={e.seq}
                   x1={a[0]}
                   y1={a[1]}
                   x2={b[0]}
                   y2={b[1]}
                   stroke="#a4d8c7"
-                  strokeDasharray={e.kind === "arrival" ? undefined : "3 4"}
+                  strokeDasharray={outbound ? undefined : "3 4"}
                 />
-              );
-            })}
+                <circle
+                  cx={a[0] + (b[0] - a[0]) * ratio}
+                  cy={a[1] + (b[1] - a[1]) * ratio}
+                  r="3"
+                  fill="#b4e2ce"
+                >
+                  <title>{outbound ? "航行中" : "報告待ち"}</title>
+                </circle>
+              </g>
+            );
+          })}
           {points.map(([x, y], id) => {
             if (x < 2 || x > w - 2 || y < 2 || y > h - 2) return null;
             const sol = !id,
               s = g.stars[id]!,
-              color = sol ? "#ffc77b" : s.known.hab ? "#87d2b7" : "#b4cbd6",
+              color = id === g.command ? "#ffc77b" : s.known.hab ? "#87d2b7" : "#b4cbd6",
               sel = id === selected;
             return (
               <g

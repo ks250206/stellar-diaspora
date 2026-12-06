@@ -81,6 +81,15 @@ export interface State {
   stars: Star[];
   queue: Event[];
   reserved: number[];
+  // Flight plans remain visible to the issuing station until its receipt arrives.
+  flights: {
+    from: number;
+    to: number;
+    key: Key;
+    departure: number;
+    arrival: number;
+    report: number;
+  }[];
   waiting: Event[];
   choices: number[];
   history: Line[];
@@ -185,6 +194,7 @@ export function newGame(seed = 2050): State {
     stars: [],
     queue: [],
     reserved: [],
+    flights: [],
     waiting: [],
     choices: [],
     history: [],
@@ -389,6 +399,19 @@ function launch(g: State, from: number, to: number, k: Key, card: number, auto =
     g.stars[from]!.site.civ,
   );
   arrival.cargoTech = [...g.stars[from]!.site.tech];
+  if (from === g.command)
+    g.flights.push({
+      from,
+      to,
+      key: k,
+      departure: g.year,
+      arrival: arrival.at,
+      report:
+        arrival.at +
+        (k === "probe" ? 12 : 0) +
+        distance(g.stars[to]!, g.stars[g.command]!) +
+        (arrival.cargoTech.includes("laser") ? 0.25 : 2),
+    });
 }
 function process(g: State, e: Event) {
   const b = g.stars[e.to]!,
@@ -466,8 +489,10 @@ function process(g: State, e: Event) {
         if (old.civ !== e.data.civ) log(g, star.name + "が独立憲章を批准。");
         if (!old.rep && e.data.rep) log(g, star.name + "の自律工場が稼働。");
       }
-      if (["shuttle", "scout", "probe", "colony"].includes(e.key))
+      if (["shuttle", "scout", "probe", "colony"].includes(e.key)) {
         g.reserved = g.reserved.filter((n) => n !== e.from);
+        g.flights = g.flights.filter((f) => f.to !== e.from);
+      }
       break;
     }
   }

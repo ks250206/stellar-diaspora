@@ -45,6 +45,7 @@ describe("civilization simulation", () => {
   });
   it("schedules light-limited reports after arrivals, even when a turn crosses an era", () => {
     let g = newGame();
+    g.stars[1]!.xyz = [52.4, 0, 0]; // Arrival falls just before the second era’s first boundary.
     g.turn = 10;
     g.year = 2275;
     g.stars[0]!.site.tech.push("fusion");
@@ -55,10 +56,11 @@ describe("civilization simulation", () => {
     g = reduce(g, { kind: "end" });
     expect(g.year).toBe(2300);
     expect(g.queue[0]!.at).toBe(at);
-    g.year = at - 500;
+    expect(g.flights[0]?.arrival).toBe(at);
     g = reduce(g, { kind: "end" });
     expect(g.stars[1]!.site.survey).toBe(true);
     expect(g.stars[1]!.known.survey).toBe(false);
+    expect(g.flights).toHaveLength(1);
     expect(g.queue[0]!.at).toBeGreaterThanOrEqual(at + distance(g.stars[0]!, g.stars[1]!));
     expect(flight(10, 0.5).proper).toBeCloseTo(17.32, 2);
     expect(flight(10, 0.5).years + 2).toBeLessThan(flight(10, 0.1).years);

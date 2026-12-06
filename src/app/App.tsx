@@ -147,6 +147,7 @@ function StarPlate({ home, type }: { home: boolean; type: string }) {
 }
 export function App() {
   const [g, setGame] = useState<State>(() => newGame()),
+    [saveBlocked, setSaveBlocked] = useState(false),
     [ready, setReady] = useState(false),
     [selection, selectStar] = useState(0),
     [tab, setTab] = useState(0),
@@ -171,10 +172,11 @@ export function App() {
         notify("自動セーブを読み込めません。ファイルの復元が可能です。");
         setReady(true);
         setStorage("保存未確認");
+        setSaveBlocked(true);
       });
   }, []);
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || saveBlocked) return;
     let live = true;
     setStorage("保存中");
     save(g)
@@ -185,7 +187,7 @@ export function App() {
     return () => {
       live = false;
     };
-  }, [g, ready]);
+  }, [g, ready, saveBlocked]);
   useEffect(() => {
     if (!message) return;
     const t = setTimeout(() => notify(""), 4500);
@@ -702,8 +704,16 @@ export function App() {
                 ))}
               </div>
               <h3>航行・通信予定</h3>
+              {g.flights.map((f) => (
+                <p key={f.to}>
+                  {catalog[f.key].name} → {g.stars[f.to]!.name} · 到着予定 {year(f.arrival)} CE ／
+                  報告予定 {year(f.report)} CE
+                </p>
+              ))}
               {g.queue
-                .filter((e) => e.from === g.command || e.kind === "transfer")
+                .filter(
+                  (e) => (e.from === g.command && e.kind !== "arrival") || e.kind === "transfer",
+                )
                 .map((e) => (
                   <p key={e.seq}>
                     {year(e.at)} CE · {g.stars[e.to]!.name} · {catalog[e.key].name}
@@ -918,6 +928,7 @@ export function App() {
     return `到着 ${year(g.year + (pending.key === "habitat" ? d / 0.1 : d))} CE · ${pending.key === "charter" ? "自治指令" : "現地 1 I 必要（不足時は保留）"}`;
   }
   function restore(n: State) {
+    setSaveBlocked(false);
     setGame(n);
     selectStar(n.command);
     setPending(null);
