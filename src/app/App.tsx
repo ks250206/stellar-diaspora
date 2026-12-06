@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ArrowDownToLine,
@@ -10,237 +10,170 @@ import {
   Database,
   Factory,
   Flag,
-  Globe2,
   History,
-  Layers,
   Library,
+  Menu,
   Orbit,
   Radio,
   Redo2,
   Rocket,
   Save,
   Settings2,
-  ShoppingBag,
-  Target,
-  X,
-  Zap,
-  Menu,
+  Sun,
 } from "lucide-react";
-import { catalog, kinds, stories, type Key, type Card } from "../content/catalog";
-import { ja } from "../content/ja";
+import { catalog, type Key } from "../content/catalog.ts";
+import { ja } from "../content/ja.ts";
 import {
-  newGame,
-  goals,
-  win,
-  limits,
-  era,
-  stepYears,
-  stages,
+  commDelay,
   distance,
+  era,
   flight,
+  goals,
+  limits,
+  newGame,
+  overtakeAllowed,
   playReason,
-  buyReason,
-  reduce,
-  type State,
+  reduceTransition,
+  selectInterstellarPropulsion,
+  stepYears,
+  type CardInstance,
   type Cmd,
-  type Instance,
-} from "../domain/game";
-import { decode, encode, read, save } from "../persistence/save";
-import { Art } from "../rendering/Art";
-import { Galaxy } from "../rendering/Map";
+  type GameState,
+  type PolicyMode,
+} from "../domain/game.ts";
+import {
+  selectChronicle,
+  selectMegastructures,
+  selectStarView,
+  selectSummary,
+} from "../application/selectors.ts";
+import { decodeWithReport, encode, read, save } from "../persistence/save.ts";
+import { Galaxy } from "../rendering/Map.tsx";
+import { Modal, PanelTitle } from "../features/shared/Chrome.tsx";
+import { DeckPanel } from "../features/hand/DeckPanel.tsx";
+import {
+  SystemDetailView,
+  SystemInspector,
+} from "../features/system-inspector/SystemInspector.tsx";
+import { CodexView } from "../features/technology/CodexModal.tsx";
+import { MegastructuresView } from "../features/megastructures/MegastructuresView.tsx";
+import { ChronicleView } from "../features/timeline/ChronicleView.tsx";
+import { DiscoveryView } from "../features/modals/DiscoveryView.tsx";
+
 const two = (n: number) => String(n).padStart(2, "0");
-const year = (n: number) => Math.round(n).toLocaleString("en-US");
-const ic = (c: Card) =>
-  c.art === "industry"
-    ? Factory
-    : c.art === "science"
-      ? Atom
-      : c.art === "ship"
-        ? Rocket
-        : c.art === "drive"
-          ? Zap
-          : Globe2;
-function PanelTitle({
-  icon,
-  children,
-  code,
-}: {
-  icon: ReactNode;
-  children: ReactNode;
-  code: string;
-}) {
-  return (
-    <div className="panel-title">
-      <span>
-        {icon}
-        {children}
-      </span>
-      <em>{code}</em>
-    </div>
-  );
-}
-function Modal({
-  title,
-  children,
-  close,
-}: {
-  title: string;
-  children: ReactNode;
-  close: () => void;
-}) {
-  const d = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    d.current?.showModal();
-  }, []);
-  return (
-    <dialog
-      ref={d}
-      aria-label={title}
-      onCancel={close}
-      onClick={(e) => {
-        if (e.target === d.current) close();
-      }}
-    >
-      <div className="dialog-head">
-        <h2>{title}</h2>
-        <button onClick={close} aria-label="閉じる">
-          <X size={17} />
-        </button>
-      </div>
-      <div className="dialog-body">{children}</div>
-    </dialog>
-  );
-}
-function StarPlate({ home, type }: { home: boolean; type: string }) {
-  return (
-    <svg className="sunplate" viewBox="0 0 240 90" aria-hidden="true">
-      <defs>
-        <radialGradient id="glow">
-          <stop stopColor="#f5ac5e" stopOpacity=".4" />
-          <stop offset="1" stopColor="#da954c" stopOpacity="0" />
-        </radialGradient>
-        <clipPath id="disc">
-          <circle cx="120" cy="46" r="27" />
-        </clipPath>
-      </defs>
-      <path d="M10 46h220m-110 -40v80" stroke="#37332d" strokeDasharray="2 5" />
-      <circle cx="120" cy="46" r="51" fill="url(#glow)" />
-      <g fill="none" stroke={home ? "#edb477" : "#9ebdca"}>
-        <circle cx="120" cy="46" r="27" strokeWidth="1.5" />
-        <circle cx="120" cy="46" r="31" opacity=".3" strokeDasharray="1 3" />
-        <g clipPath="url(#disc)" transform="rotate(-24 120 46)">
-          {Array.from({ length: 30 }, (_, i) => (
-            <path
-              key={i}
-              d={`M85 ${15 + i * 2}q16 ${Math.sin(i / 3) * 9} 28 1t43 -3`}
-              strokeWidth={i % 3 === 0 ? 1.5 : 0.6}
-            />
-          ))}
-        </g>
-        <ellipse cx="120" cy="46" rx="64" ry="13" transform="rotate(-17 120 46)" opacity=".5" />
-      </g>
-      <text x="12" y="77" fill="#757c7c" fontSize="8" fontFamily="monospace">
-        SPEC. {type}
-      </text>
-    </svg>
-  );
-}
+const formatYear = (n: number) => Math.round(n).toLocaleString("en-US");
+const formatPopulation = (millions: number) =>
+  millions >= 1000 ? `${(millions / 1000).toFixed(2)} B` : `${millions.toLocaleString("en-US")} M`;
+
 export function App() {
-  const [g, setGame] = useState<State>(() => newGame()),
-    [saveBlocked, setSaveBlocked] = useState(false),
-    [ready, setReady] = useState(false),
-    [selection, selectStar] = useState(0),
-    [tab, setTab] = useState(0),
-    [modal, setModal] = useState(""),
-    [pending, setPending] = useState<Instance | null>(null),
-    [message, notify] = useState(""),
-    [storage, setStorage] = useState("保存中"),
-    [details, setDetails] = useState(false),
-    [seed, setSeed] = useState("2050");
+  const [g, setGame] = useState<GameState>(() => newGame());
+  const [saveBlocked, setSaveBlocked] = useState(false);
+  const [ready, setReady] = useState(false);
+  const [selection, selectStar] = useState(0);
+  const [tab, setTab] = useState(0);
+  const [modal, setModal] = useState("");
+  const [pending, setPending] = useState<CardInstance | null>(null);
+  const [message, notify] = useState("");
+  const [storage, setStorage] = useState<string>(ja.storage.saving);
+  const [details, setDetails] = useState(false);
+  const [seed, setSeed] = useState("2050");
   const file = useRef<HTMLInputElement>(null);
+
   useEffect(() => {
     read()
       .then((raw) => {
         if (raw) {
-          const restored = decode(raw);
-          setGame(restored);
-          selectStar(restored.command);
+          const report = decodeWithReport(raw);
+          setGame(report.state);
+          selectStar(report.state.command);
+          if (report.migratedFrom < 2 && report.dropped > 0) {
+            notify(`旧セーブを移行しました（非互換操作 ${report.dropped} 件を省略）。`);
+          }
         }
         setReady(true);
       })
       .catch(() => {
-        notify("自動セーブを読み込めません。ファイルの復元が可能です。");
+        notify(ja.storage.loadFailed);
         setReady(true);
-        setStorage("保存未確認");
+        setStorage(ja.storage.unverified);
         setSaveBlocked(true);
       });
   }, []);
+
   useEffect(() => {
     if (!ready || saveBlocked) return;
     let live = true;
-    setStorage("保存中");
+    setStorage(ja.storage.saving);
     save(g)
       .then(() => {
-        if (live) setStorage("保存済み");
+        if (live) setStorage(ja.storage.saved);
       })
-      .catch(() => setStorage("保存不可"));
+      .catch(() => setStorage(ja.storage.unavailable));
     return () => {
       live = false;
     };
   }, [g, ready, saveBlocked]);
+
   useEffect(() => {
     if (!message) return;
     const t = setTimeout(() => notify(""), 4500);
     return () => clearTimeout(t);
   }, [message]);
+
   const send = (cmd: Cmd) => {
     if (!ready) return false;
-    try {
-      const n = reduce(g, cmd);
-      setGame(n);
-      setPending(null);
-      if (cmd.kind === "end") {
-        setTab(0);
-        if (n.done) setModal("航海結果");
-        else if (n.choices.length) setModal("発見報告");
-      }
-      return true;
-    } catch (e) {
-      notify((e as Error).message);
+    const tr = reduceTransition(g, cmd);
+    if (!tr.ok) {
+      notify(tr.reason);
       return false;
     }
+    setGame(tr.state);
+    setPending(null);
+    if (cmd.kind === "end") {
+      setTab(0);
+      if (tr.state.done) setModal("航海結果");
+      else if (tr.state.choices.length) setModal("発見報告");
+    }
+    return true;
   };
-  const home = g.stars[g.command]!,
-    p = home.site,
-    b = g.stars[selection]!,
-    info = b.known,
-    progress = goals(g, true),
-    idx = era(g.turn),
-    sites = g.stars.filter((s) => s.known.hab),
-    K =
-      (Math.log10(
-        sites.reduce((a, s) => a + s.known.industry * 2e13 + s.known.swarm * 3.828e26, 0),
-      ) -
-        6) /
-      10;
-  const play = (c: Instance) => {
-    if (["resource", "research"].includes(catalog[c.key].kind)) {
-      if (send({ kind: "play", id: c.id, target: g.command }))
-        notify(catalog[c.key].name + "を使用しました");
+
+  const summary = useMemo(() => selectSummary(g), [g]);
+  const megastructures = useMemo(() => selectMegastructures(g), [g]);
+  const chronicle = useMemo(() => selectChronicle(g), [g]);
+  const starView = useMemo(
+    () => selectStarView(g, selection) ?? selectStarView(g, 0)!,
+    [g, selection],
+  );
+
+  const home = g.stars[g.command]!;
+  const b = starView.star;
+  const progress = goals(g, !g.done);
+  const idx = era(g.turn);
+  const latestLog = chronicle.history.at(-1) ?? g.history.at(-1)!;
+
+  const play = (c: CardInstance) => {
+    const def = catalog[c.key];
+    if (def.effect.kind === "gain" || def.effect.kind === "unlock") {
+      if (send({ kind: "play", id: c.id, target: g.command })) {
+        notify(`${def.name}を使用しました`);
+      }
     } else {
       setPending(c);
-      if (!g.stars.some((s) => !playReason(g, c, s.id)))
+      if (!g.stars.some((s) => !playReason(g, c, s.id))) {
         notify("現在は対象がありません。カードは手札に残ります。");
+      }
     }
   };
+
   const doEnd = () => {
     setModal("");
     send({ kind: "end" });
   };
+
   const buy = (k: Key) => {
-    if (send({ kind: "buy", key: k })) notify(catalog[k].name + "を捨て札に獲得");
+    if (send({ kind: "buy", key: k })) notify(`${catalog[k].name}を捨て札に獲得`);
   };
-  const entries = (zone: Instance[]) => zone.map((c) => catalog[c.key].name).join("、") || "なし";
+
   const picker = (
     <select aria-label="星系を選択" value={selection} onChange={(e) => selectStar(+e.target.value)}>
       {g.stars.map((s) => (
@@ -250,54 +183,48 @@ export function App() {
       ))}
     </select>
   );
-  const cardTile = (k: Key, i: number, c?: Instance) => {
-    const def = catalog[k],
-      Icon = ic(def),
-      reason = c ? "" : buyReason(g, k);
-    return (
-      <button
-        key={c?.id ?? i}
-        className={"game-card " + def.art + (pending?.id === c?.id && c ? " active" : "")}
-        disabled={g.done || !!reason}
-        title={reason || def.text}
-        onClick={() => (c ? play(c) : buy(k))}
-      >
-        <div className="card-top">
-          <span>
-            <Icon size={12} />
-            {kinds[def.kind]}
-          </span>
-          <small>
-            {c
-              ? "SD–" + String(Object.keys(catalog).indexOf(k) + 1).padStart(3, "0")
-              : def.cost[0] + " I / " + def.cost[1] + " S"}
-          </small>
-        </div>
-        <Art type={def.art} />
-        <div className="card-copy">
-          <h3>{def.name}</h3>
-          <em>{def.en.toUpperCase()}</em>
-          <p>{def.text}</p>
-        </div>
-        <div className="card-action">
-          {c
-            ? k === "industry"
-              ? "+2 I"
-              : k === "science"
-                ? "+1 S"
-                : k === "industry3"
-                  ? "+3 I"
-                  : k === "science2"
-                    ? "+2 S"
-                    : def.kind === "ship"
-                      ? "派遣先を選択"
-                      : "カードを使用"
-            : reason || "購入する"}
-          <ArrowRight size={13} />
-        </div>
-      </button>
-    );
+
+  const pendingVM = () => {
+    if (!pending) return "";
+    const def = catalog[pending.key];
+    const d = distance(home, b);
+    if (!d) {
+      if (pending.key === "shuttle") return "太陽系内調査 · +2 I";
+      return "現地で実行";
+    }
+    if (def.effect.kind === "launch") {
+      const spec = selectInterstellarPropulsion(home.site.tech, def.effect.hullId);
+      if (!spec) return ja.errors.needsFusion;
+      const f = flight(d, spec.beta);
+      const overtake = overtakeAllowed(g, home, b, spec.beta) ? " · 先行船を追越し" : "";
+      return `${spec.name} ${spec.beta} c · 到着 ${formatYear(g.year + f.years)} CE · 船内 ${f.proper.toFixed(1)} 年${overtake}`;
+    }
+    if (pending.key === "habitat") {
+      const spec = selectInterstellarPropulsion(home.site.tech, "colony");
+      if (!spec) return ja.errors.needsFusion;
+      const f = flight(d, spec.beta);
+      return `${spec.name} ${spec.beta} c · 到着 ${formatYear(g.year + f.years)} CE · 人工居住区を建設`;
+    }
+    const delay = commDelay(d, home.site.tech);
+    if (pending.key === "charter") {
+      return `光速送信 ${delay.toFixed(1)} 年 · 到着 ${formatYear(g.year + delay)} CE · 自治指令`;
+    }
+    if (pending.key === "directive") {
+      return `光速送信 ${delay.toFixed(1)} 年 · 到着 ${formatYear(g.year + delay)} CE · 政策枠 2 へ拡張`;
+    }
+    return `光速送信 ${delay.toFixed(1)} 年 · 到着 ${formatYear(g.year + delay)} CE · 現地 1 I 必要（不足時は保留）`;
   };
+
+  const restore = (n: GameState, customNotice?: string) => {
+    setSaveBlocked(false);
+    setGame(n);
+    selectStar(n.command);
+    setPending(null);
+    setModal("");
+    setTab(0);
+    notify(customNotice ?? ja.storage.restored);
+  };
+
   return (
     <>
       <header>
@@ -309,32 +236,45 @@ export function App() {
         </div>
         <nav>
           <button
-            className="current"
+            className={!modal ? "current" : ""}
             onClick={() => {
               setModal("");
               window.scrollTo(0, 0);
             }}
           >
             <Command />
-            指令室
+            {ja.nav.control}
           </button>
-          <button onClick={() => setModal("技術図鑑")}>
+          <button
+            className={modal === "技術図鑑" ? "current" : ""}
+            onClick={() => setModal("技術図鑑")}
+          >
             <Library />
-            図鑑
+            {ja.nav.codex}
           </button>
-          <button onClick={() => setModal("文明年表")}>
+          <button
+            className={modal === "巨大構造物" ? "current" : ""}
+            onClick={() => setModal("巨大構造物")}
+          >
+            <Sun />
+            {ja.nav.megastructures}
+          </button>
+          <button
+            className={modal === "文明年表" ? "current" : ""}
+            onClick={() => setModal("文明年表")}
+          >
             <History />
-            年表
+            {ja.nav.timeline}
           </button>
         </nav>
         <div className="head-right">
           <span className="online">
             <i /> {storage}
           </span>
-          <button aria-label="プレイガイド" onClick={() => setModal("プレイガイド")}>
+          <button aria-label={ja.nav.guide} onClick={() => setModal("プレイガイド")}>
             <CircleHelp size={17} />
           </button>
-          <button aria-label="セーブと設定" onClick={() => setModal("セーブと設定")}>
+          <button aria-label={ja.nav.settings} onClick={() => setModal("セーブと設定")}>
             <Settings2 size={17} />
           </button>
         </div>
@@ -346,8 +286,9 @@ export function App() {
               <i /> MISSION CONTROL
             </div>
             <h1>
-              文明指令室<span className="slash">/</span>
-              <small>地球なき人類</small>
+              {ja.appTitle}
+              <span className="slash">/</span>
+              <small>{ja.scenarioTitle}</small>
             </h1>
           </div>
           <div className="clock">
@@ -361,7 +302,7 @@ export function App() {
             <div>
               <label>YEAR</label>
               <strong>
-                {year(g.year)}
+                {formatYear(g.year)}
                 <small> CE</small>
               </strong>
             </div>
@@ -372,7 +313,7 @@ export function App() {
                 g.done ? setModal("航海結果") : g.hand.length ? setModal("ターンを終了") : doEnd()
               }
             >
-              {g.done ? "航海結果" : "ターン終了"}
+              {g.done ? ja.actions.showResult : ja.actions.endTurn}
               <ArrowRight size={16} />
             </button>
           </div>
@@ -392,39 +333,56 @@ export function App() {
           <aside className="leftcol">
             <section className="panel">
               <PanelTitle icon={<Activity />} code="STATUS">
-                文明状況
+                {ja.status.panelTitle}
               </PanelTitle>
               <div className="side-pad">
                 <label className="sub">
-                  指令拠点 <b>{home.name}</b>
+                  {ja.status.commandPost} <b>{summary.command.name}</b>
                 </label>
                 <div className="resource">
                   <Factory />
-                  <span>工業力</span>
-                  <strong>{p.i}</strong>
+                  <span>{ja.status.industry}</span>
+                  <strong>{summary.command.industry}</strong>
                   <small>I</small>
                 </div>
                 <div className="resource sci">
                   <Atom />
-                  <span>科学力</span>
-                  <strong>{p.s}</strong>
+                  <span>{ja.status.science}</span>
+                  <strong>{summary.command.science}</strong>
                   <small>S</small>
                 </div>
                 <div className="stat">
-                  <span>居住拠点</span>
+                  <span>{ja.status.totalProduction}</span>
                   <b>
-                    {two(sites.length)} <small>星系</small>
+                    +{summary.production.industry} I / +{summary.production.science} S
                   </b>
                 </div>
                 <div className="stat">
-                  <span>カルダシェフ指数</span>
-                  <b>{K.toFixed(2)}</b>
+                  <span>{ja.status.population}</span>
+                  <b>{formatPopulation(summary.population)}</b>
+                </div>
+                <div className="stat">
+                  <span>{ja.status.habitats}</span>
+                  <b>
+                    {two(summary.settled)} <small>星系</small>
+                    {summary.stagnant > 0 && (
+                      <small className="warn-text"> (停滞{summary.stagnant})</small>
+                    )}
+                  </b>
+                </div>
+                <div className="stat">
+                  <span>{ja.status.kardashev}</span>
+                  <b>
+                    {summary.kardashev === null
+                      ? ja.status.undefinedValue
+                      : summary.kardashev.toFixed(2)}
+                  </b>
                 </div>
               </div>
             </section>
             <section className="panel">
               <PanelTitle icon={<Flag />} code="OBJECTIVES">
-                存続条件
+                {ja.status.objectivesTitle}
               </PanelTitle>
               <div className="goals">
                 {ja.goals.map((s, i) => (
@@ -453,39 +411,15 @@ export function App() {
               setDetails(true);
             }}
           />
-          <aside className={"rightcol panel " + (details || pending ? "mobile-open" : "")}>
-            <PanelTitle icon={<CrossIcon />} code="INSPECTOR">
-              星系情報
-            </PanelTitle>
-            <div className="inspect">
-              <div className="syscode">
-                <span>SYS / {String(selection).padStart(3, "0")}</span>
-                <span className="badge">{selection === g.command ? "指令拠点" : stages(info)}</span>
-              </div>
-              <h2>{b.name}</h2>
-              <em>{b.en.toUpperCase()} SYSTEM</em>
-              <StarPlate home={!selection} type={info.observed || info.survey ? b.type : "?"} />
-              <div className="stat">
-                <span>スペクトル型</span>
-                <b>{info.observed || info.survey ? b.type + " 型" : "未観測"}</b>
-              </div>
-              <div className="stat">
-                <span>指令拠点から</span>
-                <b>{distance(home, b).toFixed(2)} ly</b>
-              </div>
-              <div className="stat">
-                <span>開拓状態</span>
-                <b>{stages(info)}</b>
-              </div>
-              <button className="full-button" onClick={() => setModal("星系詳細")}>
-                星系詳細 <ChevronRight size={14} />
-              </button>
-            </div>
-          </aside>
+          <SystemInspector
+            view={starView}
+            open={details || !!pending}
+            onOpenDetail={() => setModal("星系詳細")}
+          />
         </div>
         <button className="mobile-details" onClick={() => setDetails(!details)}>
           <Menu size={15} />
-          星系情報・文明状況
+          {ja.status.mobileDetails}
         </button>
         {pending && (
           <div className="target-box">
@@ -494,123 +428,34 @@ export function App() {
               <p>{catalog[pending.key].text}</p>
             </div>
             {picker}
-            <span>
-              {playReason(g, pending, selection) ||
-                (!selection && pending.key === "shuttle" ? "太陽系内調査 · +2 I" : pendingVM())}
-            </span>
+            <span>{playReason(g, pending, selection) || pendingVM()}</span>
             <button
               className="primary"
               disabled={!!playReason(g, pending, selection)}
               onClick={() => send({ kind: "play", id: pending.id, target: selection })}
             >
-              実行
+              {ja.actions.execute}
             </button>
-            <button onClick={() => setPending(null)}>キャンセル</button>
+            <button onClick={() => setPending(null)}>{ja.actions.cancel}</button>
           </div>
         )}
-        <section className="panel deck-panel">
-          <div className="deck-head">
-            <div className="tabs">
-              {ja.tabs.map((t, i) => {
-                const I = [Layers, ShoppingBag, Database][i]!;
-                return (
-                  <button
-                    className={tab === i ? "selected" : ""}
-                    key={t}
-                    onClick={() => {
-                      setTab(i);
-                      setPending(null);
-                    }}
-                  >
-                    <I size={15} />
-                    {t}
-                    {i === 0 && <b>{g.hand.length}</b>}
-                  </button>
-                );
-              })}
-            </div>
-            <span className="zone-totals">
-              山札 <b>{two(g.deck.length)}</b> <i /> 捨て札 <b>{two(g.discard.length)}</b>
-            </span>
-          </div>
-          {tab === 0 ? (
-            <>
-              <div className="hand-meta">
-                <span>
-                  <i />{" "}
-                  {g.turn === 1
-                    ? g.buys
-                      ? "ターン終了で次の手札へ"
-                      : p.i >= 2 && p.s >= 2
-                        ? "市場で核融合推進を購入できます"
-                        : "基礎工業・基礎科学を選んで資源を生産"
-                    : "手札を選択して使用"}
-                </span>
-                <small>HAND / {two(g.hand.length)}</small>
-              </div>
-              <div className="card-grid">
-                {g.hand.map((c, i) => cardTile(c.key, i, c))}
-                {!g.hand.length && (
-                  <p>手札を使い切りました。市場で購入するか、ターンを終了できます。</p>
-                )}
-              </div>
-            </>
-          ) : tab === 1 ? (
-            <>
-              <div className="hand-meta">
-                <span>購入カードは捨て札へ</span>
-                <small>購入 {g.buys} / 2</small>
-              </div>
-              <div className="card-grid">
-                {g.market.map((k, i) =>
-                  k ? (
-                    cardTile(k, i)
-                  ) : (
-                    <div className="empty-card" key={i}>
-                      次ターン補充
-                    </div>
-                  ),
-                )}
-              </div>
-              <div className="basics">
-                常設市場{" "}
-                {(["industry", "science"] as Key[]).map((k) => (
-                  <button key={k} disabled={!!buyReason(g, k)} onClick={() => buy(k)}>
-                    {catalog[k].name} · {k === "industry" ? "1 I" : "1 S"}
-                  </button>
-                ))}
-              </div>
-            </>
-          ) : (
-            <div className="zone-list">
-              {[
-                ["山札", g.deck],
-                ["捨て札", g.discard],
-                ["使用済み", g.played],
-                ["永久配置", g.permanent],
-                ["航行・予約中", g.transit],
-                ["廃棄", g.retired],
-              ].map(([n, z]) => (
-                <div key={n as string}>
-                  <b>
-                    {n as string} · {(z as Instance[]).length}
-                  </b>
-                  <span>
-                    {n === "山札"
-                      ? entries([...(z as Instance[])].sort((a, b) => a.key.localeCompare(b.key)))
-                      : entries(z as Instance[])}
-                  </span>
-                </div>
-              ))}
-              <button onClick={() => setModal("技術刷新")}>技術刷新 · 1 S</button>
-            </div>
-          )}
-        </section>
+        <DeckPanel
+          g={g}
+          tab={tab}
+          pending={pending}
+          onTab={(i) => {
+            setTab(i);
+            setPending(null);
+          }}
+          onPlay={play}
+          onBuy={buy}
+          onOpenRetire={() => setModal("技術刷新")}
+        />
         <div className="log-strip">
           <Radio size={15} />
           <b>通信ログ</b>
-          <time>{year(g.history.at(-1)!.year)} CE</time>
-          <span>{g.history.at(-1)!.text}</span>
+          <time>{formatYear(latestLog.year)} CE</time>
+          <span>{latestLog.text}</span>
           <button onClick={() => setModal("文明年表")} aria-label="年表を開く">
             <ChevronRight size={16} />
           </button>
@@ -645,7 +490,7 @@ export function App() {
                 {stepYears(g.turn).toLocaleString()} 年進めます。
               </p>
               <button className="primary" onClick={doEnd}>
-                ターンを進める <ArrowRight size={15} />
+                {ja.actions.advanceTurn} <ArrowRight size={15} />
               </button>
             </>
           )}
@@ -656,160 +501,53 @@ export function App() {
               ))}
             </ol>
           )}
-          {modal === "技術図鑑" && (
-            <div className="codex">
-              {Object.entries(catalog).map(([k, c]) => (
-                <article key={k}>
-                  <strong>{c.name}</strong>
-                  <small>
-                    {kinds[c.kind]} · {c.cost.join(" I / ")} S
-                  </small>
-                  <p>{c.text}</p>
-                </article>
-              ))}
-            </div>
+          {modal === "技術図鑑" && <CodexView />}
+          {modal === "巨大構造物" && (
+            <MegastructuresView
+              g={g}
+              items={megastructures}
+              onSelectStar={(id) => {
+                selectStar(id);
+                setModal("星系詳細");
+              }}
+            />
           )}
           {(modal === "文明年表" || modal === "航海結果") && (
-            <>
-              {g.done && (
-                <>
-                  <h3>
-                    {win(g) ? "勝利 · 文明は地球を越えて存続します" : "期限到達 · 文明の記録"}
-                  </h3>
-                  <p>
-                    {ja.goals.map((s, i) => s + " " + goals(g)[i] + "/" + limits[i]).join(" ｜ ")}
-                  </p>
-                </>
-              )}
-              <h3>文明系統樹</h3>
-              {g.lineages
-                .filter((l) => g.done || !l.id || g.stars[l.home]!.known.civ === l.id)
-                .map((l) => (
-                  <p key={l.id}>
-                    {l.id ? "└ 系統 " + two(l.id) + " · " + g.stars[l.home]!.name : "太陽系文明"}　
-                    {year(l.year)} CE
-                  </p>
-                ))}
-              <p>
-                最遠到達{" "}
-                {Math.max(
-                  ...g.stars.filter((s) => s.known.survey).map((s) => distance(g.stars[0]!, s)),
-                ).toFixed(2)}{" "}
-                ly · K {K.toFixed(2)}
-              </p>
-              <h3>自立拠点の推移（対数目盛）</h3>
-              <div className="growth">
-                {g.growth.map((n, i) => (
-                  <i key={i} title={String(n)} style={{ height: 8 + Math.log2(n) * 9 }} />
-                ))}
-              </div>
-              <h3>航行・通信予定</h3>
-              {g.flights.map((f) => (
-                <p key={f.to}>
-                  {catalog[f.key].name} → {g.stars[f.to]!.name} · 到着予定 {year(f.arrival)} CE ／
-                  報告予定 {year(f.report)} CE
-                </p>
-              ))}
-              {g.queue
-                .filter(
-                  (e) => (e.from === g.command && e.kind !== "arrival") || e.kind === "transfer",
-                )
-                .map((e) => (
-                  <p key={e.seq}>
-                    {year(e.at)} CE · {g.stars[e.to]!.name} · {catalog[e.key].name}
-                  </p>
-                ))}
-              <h3>記録</h3>
-              {g.history.toReversed().map((l, i) => (
-                <p key={i}>
-                  <time>{year(l.year)} CE</time>　{l.text}
-                </p>
-              ))}
-            </>
+            <ChronicleView g={g} chronicle={chronicle} summary={summary} />
           )}
           {modal === "星系詳細" && (
-            <>
-              {picker}
-              <h3>
-                {b.name} · {stages(info)}
-              </h3>
-              <p>
-                最終受信 {year(b.received)} CE ／ 現地予算 {info.i} I · {info.s} S
-              </p>
-              <p>
-                資源量 {info.observed || info.survey ? b.rich : "未知"} ／ 居住適性{" "}
-                {info.observed || info.survey ? (b.habitable ? "適" : "人工居住区が必要") : "未知"}
-              </p>
-              <p>
-                現地生産 {info.industry} I · {info.research} S ／ 建設枠 {info.slots} / 8
-              </p>
-              <p>
-                施設　
-                {[
-                  info.factory && "軌道工場",
-                  info.yard && "自動造船所",
-                  info.hab && "居住設備",
-                  info.archive && "知識庫",
-                  info.rep && "複製網",
-                ]
-                  .filter(Boolean)
-                  .join("・") || "なし"}
-              </p>
-              <p>
-                恒星捕集率 {info.swarm * 100}% ／ 系統 {two(info.civ)}
-              </p>
-              <button
-                disabled={b.id === home.id || !info.hab || !!info.civ}
-                onClick={() => {
-                  if (send({ kind: "command", target: b.id })) setModal("");
-                }}
-              >
-                指令拠点の移転を送信
-              </button>
-              <p>
-                地球外の居住設備の維持費は毎ターン 1
-                I。現地の工業・居住・研究・知識庫がそろうと自立します。
-              </p>
-              <p>巡航計算は加減速・重力・燃料質量を省略。通信は光速以下で伝播します。</p>
-            </>
+            <SystemDetailView
+              g={g}
+              view={starView}
+              picker={picker}
+              onTransferCommand={(target) => {
+                if (send({ kind: "command", target })) setModal("");
+              }}
+              onSetPolicies={(target: number, policies: readonly PolicyMode[]) => {
+                if (send({ kind: "policy", target, policies })) {
+                  notify(
+                    target === g.command ? "拠点方針を更新しました" : "拠点方針を光速送信しました",
+                  );
+                }
+              }}
+            />
           )}
-          {modal === "発見報告" &&
-            g.choices[0] !== undefined &&
-            (() => {
-              const s = g.stars[g.choices[0]!]!,
-                story = stories[s.signal]!;
-              return (
-                <>
-                  <em>{s.name} · 探査報告</em>
-                  <h3>{story[0]}</h3>
-                  <p>{story[1]}</p>
-                  {[
-                    "長期観測 · 高等研究",
-                    "資材を回収 · 高効率工業",
-                    "追加探査 · 恒星間探査船",
-                  ].map((v, i) => (
-                    <button
-                      className="choice"
-                      key={v}
-                      onClick={() => {
-                        send({ kind: "choice", n: i });
-                        if (g.choices.length === 1) setModal("");
-                      }}
-                    >
-                      {v}
-                      <ChevronRight size={14} />
-                    </button>
-                  ))}
-                </>
-              );
-            })()}
+          {modal === "発見報告" && (
+            <DiscoveryView
+              g={g}
+              onChoose={(n) => {
+                const remaining = g.choices.length;
+                if (send({ kind: "choice", n }) && remaining <= 1) setModal("");
+              }}
+            />
+          )}
           {modal === "技術刷新" && (
             <>
               <p>手札から 1 枚を永久に除去。毎ターン 1 回、科学力 1 を消費。</p>
               {g.hand.map((c) => (
                 <button
                   key={c.id}
-                  disabled={g.retiredThisTurn || p.s < 1}
+                  disabled={g.retiredThisTurn || home.site.s < 1}
                   onClick={() => {
                     if (send({ kind: "retire", id: c.id })) setModal("");
                   }}
@@ -826,28 +564,34 @@ export function App() {
                 onClick={async () => {
                   try {
                     await save(g, "manual");
-                    notify("手動スロットに保存しました");
+                    notify(ja.storage.manualSaved);
                   } catch {
-                    notify("保存できません");
+                    notify(ja.storage.saveError);
                   }
                 }}
               >
                 <Save />
-                手動スロットに保存
+                {ja.actions.saveManual}
               </button>
               <button
                 onClick={async () => {
                   try {
                     const raw = await read("manual");
-                    if (!raw) throw Error("手動スロットは空です");
-                    restore(decode(raw));
+                    if (!raw) throw Error(ja.storage.manualEmpty);
+                    const rep = decodeWithReport(raw);
+                    restore(
+                      rep.state,
+                      rep.dropped > 0
+                        ? `旧セーブを移行しました（非互換操作 ${rep.dropped} 件を省略）`
+                        : undefined,
+                    );
                   } catch (e) {
                     notify((e as Error).message);
                   }
                 }}
               >
                 <Redo2 />
-                手動スロットから復元
+                {ja.actions.loadManual}
               </button>
               <button
                 onClick={() => {
@@ -862,11 +606,11 @@ export function App() {
                 }}
               >
                 <ArrowDownToLine />
-                JSON を書き出す
+                {ja.actions.exportJson}
               </button>
               <button onClick={() => file.current?.click()}>
                 <Database />
-                JSON を読み込む
+                {ja.actions.importJson}
               </button>
               <input
                 type="file"
@@ -878,7 +622,13 @@ export function App() {
                   if (!f) return;
                   try {
                     if (f.size > 512000) throw Error("512 KB を超えています");
-                    restore(decode(await f.text()));
+                    const rep = decodeWithReport(await f.text());
+                    restore(
+                      rep.state,
+                      rep.dropped > 0
+                        ? `旧セーブを移行しました（非互換操作 ${rep.dropped} 件を省略）`
+                        : undefined,
+                    );
                   } catch (err) {
                     notify((err as Error).message);
                   }
@@ -887,7 +637,7 @@ export function App() {
               />
               <button onClick={() => setModal("新しい航海")}>
                 <Rocket />
-                新しい航海
+                {ja.actions.newVoyage}
               </button>
             </div>
           )}
@@ -909,7 +659,7 @@ export function App() {
                 disabled={!/^\d+$/.test(seed) || +seed > 4294967295}
                 onClick={() => restore(newGame(+seed))}
               >
-                航海を開始
+                {ja.actions.startVoyage}
               </button>
             </>
           )}
@@ -917,26 +667,4 @@ export function App() {
       )}
     </>
   );
-  function pendingVM() {
-    if (!pending) return "";
-    const d = distance(home, b);
-    if (!d) return "現地で実行";
-    if (catalog[pending.key].kind === "ship") {
-      const f = flight(d, 0.1);
-      return `巡航 0.1 c · 到着 ${year(g.year + f.years)} CE · 船内 ${f.proper.toFixed(1)} 年`;
-    }
-    return `到着 ${year(g.year + (pending.key === "habitat" ? d / 0.1 : d))} CE · ${pending.key === "charter" ? "自治指令" : "現地 1 I 必要（不足時は保留）"}`;
-  }
-  function restore(n: State) {
-    setSaveBlocked(false);
-    setGame(n);
-    selectStar(n.command);
-    setPending(null);
-    setModal("");
-    setTab(0);
-    notify("航海記録を読み込みました");
-  }
-}
-function CrossIcon() {
-  return <Target size={15} />;
 }
