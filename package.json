@@ -1,0 +1,35 @@
+{
+  "name": "stellar-diaspora",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "check": "tsc --noEmit && vp fmt --check && vp lint",
+    "test": "vp test run",
+    "build": "vp build && node scripts/offline.mjs",
+    "e2e": "playwright test",
+    "simulate": "node --experimental-strip-types tests/balance.ts"
+  },
+  "dependencies": {
+    "@fontsource-variable/geist": "^5.3.0",
+    "@fontsource-variable/geist-mono": "^5.3.0",
+    "lucide-react": "^1.88.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@types/three": "^0.187.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite-plus": "1.9.0",
+    "vitest": "5.1.2"
+  },
+  "packageManager": "pnpm@12.26.0"
+}
