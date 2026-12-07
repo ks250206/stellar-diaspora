@@ -1,66 +1,73 @@
-import { catalog } from "../../content/catalog.ts";
+import { victoryRouteLabels } from "../../content/catalog.ts";
 import { ja } from "../../content/ja.ts";
-import { goals, limits, win, type GameState } from "../../domain/game.ts";
 import type { Chronicle, Summary } from "../../application/selectors.ts";
 
-const two = (n: number) => String(n).padStart(2, "0");
 const formatYear = (n: number) => Math.round(n).toLocaleString("en-US");
 
-export function ChronicleView({
-  g,
-  chronicle,
-  summary,
-}: {
-  g: GameState;
-  chronicle: Chronicle;
-  summary: Summary;
-}) {
+export function ChronicleView({ chronicle, summary }: { chronicle: Chronicle; summary: Summary }) {
+  const routeInfo = chronicle.victoryRoute ? victoryRouteLabels[chronicle.victoryRoute] : null;
   return (
     <>
-      {g.done && (
-        <>
-          <h3>{win(g) ? "勝利 · 文明は地球を越えて存続します" : "期限到達 · 文明の記録"}</h3>
-          <p>{ja.goals.map((s, i) => `${s} ${goals(g)[i]}/${limits[i]}`).join(" ｜ ")}</p>
-        </>
+      {chronicle.done && (
+        <div className="victory-banner">
+          <h3>
+            {chronicle.won && routeInfo
+              ? `勝利 · ${routeInfo.name} — 「${routeInfo.title}」`
+              : "期限到達 · 地球依存を脱却できませんでした"}
+          </h3>
+          <p>
+            到達年 {formatYear(summary.year)} CE ／ 判断回数 {summary.cycle} 回 ／ 自立星系{" "}
+            {summary.selfSustaining} ／ 独立文明 {summary.civilizationsCount} ／ 進化受信{" "}
+            {summary.evolvedReceived}
+          </p>
+        </div>
       )}
-      <h3>文明系統樹</h3>
-      {chronicle.lineages.map((l) => (
-        <p key={l.id}>
-          {l.id ? `└ 系統 ${two(l.id)} · ${g.stars[l.home]!.name}` : "太陽系文明"}
-          {"　"}
-          {formatYear(l.year)} CE
-        </p>
-      ))}
+      <h3>独立文明の系統樹</h3>
+      <p>太陽系文明 · 2050 CE（出発点）</p>
+      {chronicle.civilizations.length ? (
+        chronicle.civilizations.map((c) => (
+          <p key={c.id}>
+            └ {c.archetypeName} · {c.homeName}（{formatYear(c.foundedYear)} CE · 種:{" "}
+            {c.seedCardName}
+            {c.evolved ? " · 進化済" : ""}
+            {c.systems.length > 1 ? ` · 拡大 ${c.systems.length} 星系` : ""}）
+          </p>
+        ))
+      ) : (
+        <p>地球外の独立文明はまだ生まれていません。</p>
+      )}
       <p>
-        最遠到達 {chronicle.farthest.toFixed(2)} ly · K{" "}
+        最遠到達 {chronicle.farthestLy.toFixed(2)} ly · K{" "}
         {summary.kardashev === null ? ja.status.undefinedValue : summary.kardashev.toFixed(2)}
         {chronicle.overtakes > 0 && ` · 後発先着 ${chronicle.overtakes} 回`}
-        {chronicle.truth && " · 真値表示"}
       </p>
-      <h3>自立拠点の推移（対数目盛）</h3>
+      <h3>自立拠点の推移</h3>
       <div className="growth">
-        {chronicle.growth.map((n, i) => (
-          <i key={i} title={`${n} 星系`} style={{ height: 8 + Math.log2(Math.max(1, n)) * 9 }} />
+        {chronicle.growth.map((pt, i) => (
+          <i
+            key={i}
+            title={`${formatYear(pt.year)} CE: ${pt.count} 星系`}
+            style={{ height: 8 + Math.log2(Math.max(1, pt.count)) * 12 }}
+          />
         ))}
       </div>
-      <h3>航行・通信予定</h3>
-      {chronicle.flights.map((f) => (
-        <p key={f.id}>
-          {catalog[f.key].name} ({f.beta} c) → {g.stars[f.to]!.name} · 到着予定{" "}
-          {formatYear(f.arrival)} CE ／ 報告予定 {formatYear(f.report)} CE
+      <h3>進行中の遠征・通信</h3>
+      {chronicle.activeExpeditions.map((e) => (
+        <p key={e.id}>
+          {e.starName} ({e.beta.toFixed(2)} c) · 到着 {formatYear(e.arrival)} CE ／ 報告{" "}
+          {formatYear(e.report)} CE {e.risky ? "· 強行" : ""}
         </p>
       ))}
-      {chronicle.queue
-        .filter((e) => e.kind !== "arrival")
-        .map((e, i) => (
-          <p key={`${e.kind}-${e.at}-${i}`}>
-            {formatYear(e.at)} CE · {e.name}
-          </p>
-        ))}
-      {!chronicle.flights.length && !chronicle.queue.length && (
-        <p>進行中の航行・通信はありません。</p>
+      {chronicle.incoming.map((inc, i) => (
+        <p key={`${inc.kind}-${inc.at}-${i}`}>
+          {formatYear(inc.at)} CE · {inc.starName} からの
+          {inc.kind === "evolution" ? "進化通信" : "探査報告"}
+        </p>
+      ))}
+      {!chronicle.activeExpeditions.length && !chronicle.incoming.length && (
+        <p>進行中の遠征・通信はありません。</p>
       )}
-      <h3>記録</h3>
+      <h3>航海記録</h3>
       {chronicle.history.toReversed().map((l, i) => (
         <p key={i}>
           <time>{formatYear(l.year)} CE</time>

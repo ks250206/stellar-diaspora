@@ -1,551 +1,526 @@
 /**
- * Settlements, local economy, policies, staged self-replication, megastructures and
- * lineage branching (DESIGN.md §1, §6.1, §7). Industry is a per-system stock: nothing
- * here moves it between systems.
+ * Independent civilizations and megastructures (DESIGN.md §6.1, §7). Permanently planted
+ * cards found a civilization, accumulate technology tags on the star, and centuries later
+ * the civilization transmits an evolved card home at light speed. Tag combinations on a
+ * star (or across the settled network) start megastructures automatically, and a finished
+ * replicator network sends its own ships to nearby empty systems.
  */
-import { catalog } from "../../content/catalog.ts";
-import { ja } from "../../content/ja.ts";
-import { distance, selectInterstellarPropulsion } from "../physics/physics.ts";
+import { archetypeLabels, catalog, MEGASTRUCTURE_RECIPES } from "../../content/catalog.ts";
+import { evolutionTransmissions, phenomenonInfo } from "../../content/events.ts";
+import { byDistance } from "../galaxy/galaxy.ts";
+import { isKnownCompleted, knownSettledOffEarth } from "../knowledge.ts";
+import { commDelay, distance, solDistance } from "../physics/physics.ts";
 import {
-  dock,
-  launch,
+  createCard,
   log,
-  notice,
-  retireTransit,
+  nextSeq,
+  randInt,
+  recordGrowth,
   schedule,
-  union,
+  take,
   type Ctx,
+  type EventInit,
 } from "../simulation/kernel.ts";
 import {
-  asCardInstanceId,
   asCivId,
+  asEventSeq,
+  asYear,
+  type CardInstance,
   type CardKey,
+  type CardTag,
+  type Civilization,
   type CivilizationId,
   type GameState,
-  type PolicyMode,
+  type MegastructureId,
+  type MegastructureRecipe,
+  type MegastructureRecord,
   type ScheduledEvent,
-  type Site,
   type Star,
   type SystemId,
 } from "../types.ts";
+/** Earth is the implicit parent lineage of every planted civilization. */
+export const EARTH_CIV = asCivId(0);
+/** Local development time before a planted technology comes back evolved (years). */
+export const EVOLUTION_DELAY_MIN = 170;
+export const EVOLUTION_DELAY_MAX = 260;
 
-export const UPKEEP = 1;
-export const MAX_SLOTS = 8;
-/** Local materials consumed when a remote construction order is executed. */
-export const LOCAL_BUILD_COST = 1;
-/** Fixed automation budgets per turn; they never scale with the number of systems. */
-export const AUTO_LAUNCH_BUDGET = 2;
-export const AUTO_ACTION_BUDGET = 10;
-export const AUTO_PROBE_COST = 3;
-export const AUTO_SCOUT_COST = 2;
-export const ARCHIVE_COST = 3;
-export const HABITAT_BUFFER = 2;
-export const REPLICATOR_COOLDOWN = 2;
-/** Years from probe arrival to stage 1, stage 1→2, stage 2→3. */
-export const STAGE_DELAYS = [15, 25, 40] as const;
-export const STAGE3_COST = 2;
-/** Materials and stores a colony vessel brings (new settlement or resupply). */
-export const COLONY_SUPPLY = { industry: 6, science: 3 } as const;
-export const SWARM_STAGES = [0.01, 0.1, 0.5, 1] as const;
-export const SWARM_INDUSTRY = [1, 2, 3, 4] as const;
-export const SWARM_COST = 3;
-export const POLICY_MODES: readonly PolicyMode[] = [
-  "expand",
-  "research",
-  "habitat",
-  "build",
-  "archive",
-];
-/** Policies an independent lineage runs by itself. */
-export const AUTONOMOUS_POLICIES: readonly PolicyMode[] = ["expand", "build"];
-
-/** Self-sustaining: local habitat, archive, production and research, and upkeep paid. */
-export function independent(p: Site): boolean {
-  return p.hab && p.archive && p.industry >= 1 && p.research >= 1 && !p.stagnant;
+export interface MegaStep {
+  readonly progress: number;
+  readonly years: number;
 }
 
-const buffer = (p: Site): number => (p.policies.includes("habitat") ? HABITAT_BUFFER : 0);
-const stageDelay = (p: Site, base: number): number =>
-  p.policies.includes("build") ? Math.round(base * 0.6) : base;
-
-function nearest(g: GameState, from: SystemId, ok: (s: Star) => boolean, limit = 1): Star[] {
-  const origin = g.stars[from]!;
-  return g.stars
-    .filter((s) => s.id !== from && ok(s))
-    .map((s) => ({ s, d: distance(origin, s) }))
-    .sort((a, b) => a.d - b.d || a.s.id - b.s.id)
-    .slice(0, limit)
-    .map((x) => x.s);
-}
-
-// ---------------------------------------------------------------------------
-// Policies
-// ---------------------------------------------------------------------------
-
-/** Validation for the `policy` command; "" when allowed. */
-export function policyReason(g: GameState, target: number, policies: readonly unknown[]): string {
-  if (g.done) return ja.errors.gameOver;
-  const b = g.stars[target];
-  if (!b || !Number.isInteger(target)) return ja.errors.selectTarget;
-  const p = b.known;
-  if (!p.hab) return ja.errors.needsHabitat;
-  if (p.civ !== 0) return ja.errors.independentLocked;
-  if (!Array.isArray(policies)) return ja.errors.unknownCommand;
-  if (policies.some((m) => !POLICY_MODES.includes(m as PolicyMode)))
-    return ja.errors.unknownCommand;
-  if (new Set(policies).size !== policies.length) return ja.errors.invalidPolicyCount;
-  if (policies.length > p.policyCapacity) return ja.errors.invalidPolicyCount;
-  return "";
-}
-
-function applyPolicies(c: Ctx, id: SystemId, policies: readonly PolicyMode[]): void {
-  const p = c.g.stars[id]!.site;
-  p.policies = [...policies].slice(0, p.policyCapacity);
-  c.ev.push({ kind: "policy_updated", year: c.g.year, to: id, policies: [...p.policies] });
-}
-
-/** Local policy change at the command post: immediate. */
-export function setLocalPolicies(c: Ctx, id: SystemId, policies: readonly PolicyMode[]): void {
-  applyPolicies(c, id, policies);
-  notice(c, id, "directive");
-}
-
-/** A remote policy message arriving at light speed. Independent lineages refuse overrides. */
-export function receivePolicyOrder(c: Ctx, e: ScheduledEvent): void {
-  const { g } = c;
-  const b = g.stars[e.to]!;
-  // A newer directive overtook older ones still in flight (e.g. after a laser uplink):
-  // the latest instruction wins, so the superseded messages are discarded.
-  g.queue = g.queue.filter((q) => !(q.kind === "policy" && q.to === e.to && q.seq < e.seq));
-  if (b.site.civ !== 0 || !b.site.hab) {
-    log(g, b.name + "は方針指令を受理しなかった（独立系統または無人）。", true);
-    notice(c, b.id, "directive");
-    return;
-  }
-  applyPolicies(c, b.id, e.policies ?? []);
-  log(g, b.name + "で方針「" + describePolicies(b.site.policies) + "」が発効。", true);
-  notice(c, b.id, "directive");
-}
-
-export function describePolicies(policies: readonly PolicyMode[]): string {
-  return policies.length ? policies.map((m) => policyName(m)).join("・") : "なし";
-}
-
-const POLICY_NAMES: Readonly<Record<PolicyMode, string>> = {
-  expand: "開拓",
-  research: "研究",
-  habitat: "居住",
-  build: "建設",
-  archive: "保存",
+/**
+ * Construction schedule of every megastructure. The Dyson swarm captures 1% → 10% → 50%
+ * → 100% of starlight (DESIGN.md §6.1); the others separate groundbreaking and completion.
+ * Each step additionally takes 0–MEGA_JITTER seeded years.
+ */
+export const MEGA_STEPS: Readonly<Record<MegastructureId, readonly MegaStep[]>> = {
+  oneill: [
+    { progress: 0.5, years: 50 },
+    { progress: 1, years: 50 },
+  ],
+  dyson_swarm: [
+    { progress: 0.01, years: 25 },
+    { progress: 0.1, years: 40 },
+    { progress: 0.5, years: 55 },
+    { progress: 1, years: 70 },
+  ],
+  replicator_net: [
+    { progress: 0.5, years: 40 },
+    { progress: 1, years: 40 },
+  ],
+  interferometer: [
+    { progress: 0.5, years: 50 },
+    { progress: 1, years: 50 },
+  ],
+  matrioshka: [
+    { progress: 0.5, years: 70 },
+    { progress: 1, years: 90 },
+  ],
+  ringworld: [
+    { progress: 0.5, years: 80 },
+    { progress: 1, years: 100 },
+  ],
 };
-export const policyName = (m: PolicyMode): string => POLICY_NAMES[m];
+export const MEGA_JITTER = 15;
 
-/** Autonomy Directive: widens a system's policy capacity from 1 to 2. */
-export function applyDirective(c: Ctx, id: SystemId): boolean {
-  const { g } = c;
-  const b = g.stars[id]!;
-  const p = b.site;
-  if (!p.hab || p.civ !== 0 || p.policyCapacity >= 2) {
-    log(g, b.name + "への自律開拓令は適用されなかった。", id !== g.command);
-    return false;
-  }
-  p.policyCapacity = 2;
-  c.ev.push({ kind: "policy_updated", year: g.year, to: id, policies: [...p.policies] });
-  log(g, b.name + "の政策枠が 2 に拡張。", id !== g.command);
-  return true;
+/** Replicator ships: cruise speed, local build time, range and lifetime cap per network. */
+export const AUTO_SEED_BETA = 0.2;
+export const AUTO_SEED_BUILD_YEARS = 20;
+export const AUTO_SEED_RANGE = 15;
+export const AUTO_SEED_CAP = 6;
+export const AUTO_SEED_TAGS: readonly CardTag[] = ["automation"];
+
+export function recipeOf(id: MegastructureId): MegastructureRecipe {
+  return MEGASTRUCTURE_RECIPES.find((r) => r.id === id)!;
 }
 
-/** Autonomy Charter: branches a self-sustaining off-Earth system into a new lineage. */
-export function applyCharter(c: Ctx, id: SystemId): boolean {
+export function civOf(g: GameState, id: CivilizationId | null): Civilization | undefined {
+  return id === null ? undefined : g.civilizations.find((c) => c.id === id);
+}
+
+/** Off-Earth systems that host a civilization (planted or seeded by replicators). */
+export function settledOffEarth(g: GameState): Star[] {
+  return g.stars.filter((s) => s.id !== 0 && s.civId !== null);
+}
+
+export function mergeTags(star: Star, tags: readonly CardTag[]): void {
+  for (const t of tags) if (!star.tags.includes(t)) star.tags.push(t);
+}
+
+/** A received report or signal confirms the phenomenon of a system (scan level 2). */
+export function revealStar(star: Star): void {
+  star.scanLevel = 2;
+  star.hypotheses = [
+    {
+      phenomenon: star.truth.phenomenon,
+      label: phenomenonInfo[star.truth.phenomenon].label,
+      probability: 100,
+    },
+  ];
+}
+
+/**
+ * Where a megastructure check was triggered: "earth" when a command decided on Earth
+ * (planting) completes the combo, so Earth knows at once; "local" when a true event at a
+ * star (construction, replicator landing) does, so Earth learns it only by light.
+ */
+export type Origin = "earth" | "local";
+
+/** Light-speed news of a local fact, received on Earth after the one-way delay. */
+function scheduleIntel(c: Ctx, star: Star, init: Omit<EventInit, "kind" | "at" | "starId">): void {
   const { g } = c;
-  const b = g.stars[id]!;
-  const p = b.site;
-  if (id === 0 || !independent(p) || p.civ !== 0 || g.lineages.length >= 3) {
-    log(g, b.name + "への自律憲章は批准されなかった。", true);
-    return false;
+  schedule(g, {
+    ...init,
+    kind: "intel",
+    at: g.year + commDelay(solDistance(star), g.research.comms),
+    starId: star.id,
+    sentYear: g.year,
+  });
+}
+
+function localYear(y: number): string {
+  return "（現地" + Math.floor(y) + "年）";
+}
+
+function archiveCard(key: CardKey): boolean {
+  const tags = catalog[key].tags;
+  return tags.includes("comm") || tags.includes("quantum") || key === "archive_vault";
+}
+
+/**
+ * Permanently plants an expedition card on a star (DESIGN.md §4, §7): the instance leaves
+ * Earth's cycle, its tags accumulate on the star, a first plant founds an independent
+ * civilization, and an evolved transmission is scheduled centuries later.
+ */
+export function plantCardOnStar(c: Ctx, starId: SystemId, card: CardInstance): Civilization {
+  const { g } = c;
+  const star = g.stars[starId]!;
+  const moved = take(g.transit, card.id);
+  if (!moved) throw Error("planted card is not in transit");
+  g.planted.push(moved);
+  const def = catalog[moved.key];
+  star.plantedCards.push(moved.key);
+  mergeTags(star, def.tags);
+  star.hasArchive = star.hasArchive || archiveCard(moved.key);
+  let civ = civOf(g, star.civId);
+  if (!civ) {
+    civ = {
+      id: asCivId(g.civilizations.length + 1),
+      parent: EARTH_CIV,
+      home: star.id,
+      archetype: def.seedTrait,
+      foundedYear: g.year,
+      seedCard: moved.key,
+      evolvedSent: 0,
+      autonomyCount: 0,
+    };
+    g.civilizations.push(civ);
+    star.civId = civ.id;
+    star.archetype = def.seedTrait;
+    star.status = "settled";
+    star.selfSustaining = true;
+    c.ev.push({
+      kind: "civilization_seeded",
+      year: g.year,
+      civId: civ.id,
+      starId: star.id,
+      archetype: def.seedTrait,
+      cardKey: moved.key,
+    });
+    log(
+      g,
+      star.name +
+        "に" +
+        def.name +
+        "を残し、" +
+        archetypeLabels[def.seedTrait].name +
+        "が始まった。",
+    );
+  } else {
+    log(g, star.name + "の文明に" + def.name + "を託した。");
   }
-  const civ = asCivId(g.lineages.length);
-  g.lineages.push({ id: civ, parent: p.civ, year: g.year, home: id });
-  p.civ = civ;
-  p.policyCapacity = 2;
-  p.policies = [...AUTONOMOUS_POLICIES];
-  c.ev.push({ kind: "lineage_branched", year: g.year, civId: civ, home: id });
+  scheduleEvolution(c, star, civ, moved.key);
+  checkMegastructures(c, "earth");
+  recordGrowth(g);
+  return civ;
+}
+
+/** The evolved card a civilization will send back for a planted technology. */
+function scheduleEvolution(c: Ctx, star: Star, civ: Civilization, planted: CardKey): void {
+  const { g } = c;
+  const options = catalog[planted].evolvesTo;
+  if (!options.length) return;
+  const cardKey = options[randInt(g, 0, options.length - 1)]!;
+  const sentYear = g.year + randInt(g, EVOLUTION_DELAY_MIN, EVOLUTION_DELAY_MAX);
+  schedule(g, {
+    kind: "evolution",
+    at: sentYear + commDelay(solDistance(star), g.research.comms),
+    starId: star.id,
+    fromStar: star.id,
+    civId: civ.id,
+    cardKey,
+    sentYear: asYear(sentYear),
+  });
+}
+
+/**
+ * Reception of an evolved transmission (DESIGN.md §6.4, §7): Earth may accept the blueprint
+ * as a card. Star tags only ever come from planted cards (DESIGN.md §6.1).
+ */
+export function receiveEvolution(c: Ctx, e: ScheduledEvent): void {
+  const { g } = c;
+  const star = g.stars[e.starId]!;
+  const civ = civOf(g, e.civId ?? null);
+  if (!civ || !e.cardKey) return;
+  const def = catalog[e.cardKey];
+  civ.evolvedSent++;
+  g.evolvedReceived++;
+  star.status = "evolved";
+  star.received = g.year;
+  const letters = evolutionTransmissions[civ.archetype];
+  const letter = letters[(civ.evolvedSent - 1) % letters.length]!;
+  g.pendingGifts.push({
+    id: asEventSeq(nextSeq(g)),
+    fromStar: star.id,
+    civId: civ.id,
+    archetype: civ.archetype,
+    cardKey: e.cardKey,
+    sentYear: e.sentYear ?? asYear(e.at - solDistance(star)),
+    receivedYear: e.at,
+    title: letter.title,
+    body: letter.body,
+  });
+  c.ev.push({ kind: "evolution_received", year: g.year, civId: civ.id, cardKey: e.cardKey });
   log(
     g,
-    b.name + "が自律憲章を批准し、系統 " + String(civ).padStart(2, "0") + " として独立。",
-    true,
-  );
-  return true;
-}
-
-// ---------------------------------------------------------------------------
-// Facilities
-// ---------------------------------------------------------------------------
-
-/** Marks the two nearest unobserved stars; remote observations travel inside the report. */
-function observe(c: Ctx, id: SystemId): SystemId[] {
-  const { g } = c;
-  const local = id === g.command;
-  const targets = nearest(
-    g,
-    id,
-    (s) => (local ? !s.known.observed && !s.known.survey : !s.site.observed && !s.site.survey),
-    2,
-  );
-  for (const s of targets) s.site.observed = true;
-  return targets.map((s) => s.id);
-}
-
-/** Interprets an `install` / `startProject` card effect at a settled system. */
-export function install(c: Ctx, id: SystemId, key: CardKey): void {
-  const { g } = c;
-  const p = g.stars[id]!.site;
-  const effect = catalog[key].effect;
-  let observedIds: SystemId[] = [];
-  if (effect.kind === "install") {
-    p.slots++;
-    switch (effect.facilityId) {
-      case "moon":
-        p.industry += 1;
-        break;
-      case "mine":
-        p.industry += 2;
-        break;
-      case "factory":
-        p.factory = true;
-        p.industry += 2;
-        break;
-      case "lab":
-        p.research += 1;
-        break;
-      case "archive":
-        p.archive = true;
-        break;
-      case "yard":
-        p.yard = true;
-        break;
-      case "scope":
-        observedIds = observe(c, id);
-        break;
-      case "habitat":
-        p.hab = true;
-        p.artificialHab = true;
-        break;
-    }
-  } else if (effect.kind === "startProject") {
-    p.slots++;
-    p.project = true;
-  }
-  c.ev.push({ kind: "facility_installed", year: g.year, to: id, key });
-  notice(c, id, key, { observedIds });
-}
-
-/**
- * Remote O'Neill cylinder: the construction crew travels at ship speed with its own
- * materials and settles any surveyed, uninhabited system — barren ones included.
- */
-export function buildHabitat(c: Ctx, e: ScheduledEvent): void {
-  const { g } = c;
-  const b = g.stars[e.to]!;
-  const p = b.site;
-  if (p.hab) {
-    log(g, b.name + "には既に居住区があり、建設団は退役した。", true);
-    retireTransit(c, e.card);
-    notice(c, b.id, "habitat", { card: e.card, flight: e.seq });
-    return;
-  }
-  p.survey = true;
-  p.hab = true;
-  p.artificialHab = true;
-  p.research = Math.max(1, p.research);
-  p.industry = Math.max(1, p.industry);
-  p.i += 3;
-  p.s += 1;
-  p.slots++;
-  p.civ = e.parent;
-  p.tech = union(p.tech, e.cargoTech);
-  p.policies = ["habitat"];
-  p.stagnant = false;
-  dock(g, e.card);
-  c.ev.push({ kind: "facility_installed", year: g.year, to: b.id, key: "habitat" });
-  log(g, b.name + "にオニールシリンダーが完成。", true);
-  notice(c, b.id, "habitat", { card: e.card, flight: e.seq });
-}
-
-/** Colony vessel arrival on a surveyed habitable world. */
-export function settleColony(c: Ctx, e: ScheduledEvent): void {
-  const { g } = c;
-  const b = g.stars[e.to]!;
-  const p = b.site;
-  p.survey = true;
-  p.tech = union(p.tech, e.cargoTech);
-  if (p.hab) {
-    if (p.civ === e.parent) {
-      // Resupply: colonists and their materials join the existing settlement.
-      p.i += COLONY_SUPPLY.industry;
-      p.s += COLONY_SUPPLY.science;
-      p.research = Math.max(1, p.research);
-      dock(g, e.card);
-      log(g, b.name + "に移民団が合流し、物資を補給。", true);
-    } else {
-      log(g, b.name + "は別系統の拠点のため、移民団は退役した。", true);
-      retireTransit(c, e.card);
-    }
-    notice(c, b.id, "colony", { card: e.card, flight: e.seq });
-    return;
-  }
-  p.hab = true;
-  p.artificialHab = !b.habitable;
-  p.research = Math.max(1, p.research);
-  p.i += COLONY_SUPPLY.industry;
-  p.s += COLONY_SUPPLY.science;
-  p.civ = e.parent;
-  p.policies = ["habitat"];
-  p.stagnant = false;
-  dock(g, e.card);
-  log(g, b.name + "に移民団が到着し、居住拠点を開設。", true);
-  notice(c, b.id, "colony", { card: e.card, flight: e.seq });
-}
-
-// ---------------------------------------------------------------------------
-// Staged self-replicating probes (DESIGN.md §7)
-// ---------------------------------------------------------------------------
-
-/** Arrival: survey, inherit cargo technology and policies, schedule stage 1. */
-export function probeArrival(c: Ctx, e: ScheduledEvent): void {
-  const { g } = c;
-  const b = g.stars[e.to]!;
-  const p = b.site;
-  p.survey = true;
-  p.tech = union(p.tech, e.cargoTech);
-  if (p.hab || p.repStage > 0) {
-    log(g, b.name + "は既に開発済みのため、複製機は待機モードで退役した。", true);
-    retireTransit(c, e.card);
-    notice(c, b.id, "probe", { card: e.card, flight: e.seq });
-    return;
-  }
-  p.civ = e.parent;
-  p.policyCapacity = e.parent !== 0 ? 2 : 1;
-  const inherited = e.parent !== 0 ? AUTONOMOUS_POLICIES : (e.policies ?? []);
-  p.policies = [...inherited].slice(0, p.policyCapacity);
-  scheduleStage(c, e, 1, stageDelay(p, STAGE_DELAYS[0]));
-  notice(c, b.id, "probe", { card: e.card, flight: e.seq });
-}
-
-function scheduleStage(c: Ctx, e: ScheduledEvent, stage: number, delay: number): void {
-  const next = schedule(c.g, {
-    kind: "build",
-    at: c.g.year + delay,
-    from: e.from,
-    to: e.to,
-    key: "probe",
-    card: e.card,
-    auto: e.auto,
-    parent: e.parent,
-    stage,
-    ...(e.policies ? { policies: e.policies } : {}),
-  });
-  next.cargoTech = [...(e.cargoTech ?? [])];
-}
-
-/**
- * Executes one replicator build stage. Returns false when stage 3 must wait for
- * local industry (the event is then parked in `waiting`).
- */
-export function replicatorStage(c: Ctx, e: ScheduledEvent): boolean {
-  const { g } = c;
-  const b = g.stars[e.to]!;
-  const p = b.site;
-  const stage = e.stage ?? 1;
-  p.tech = union(p.tech, e.cargoTech);
-  if (stage === 1) {
-    p.factory = true;
-    p.industry += b.rich;
-    p.slots += 1;
-    p.repStage = 1;
-    scheduleStage(c, e, 2, stageDelay(p, STAGE_DELAYS[1]));
-  } else if (stage === 2) {
-    p.hab = true;
-    p.artificialHab = !b.habitable;
-    p.archive = true;
-    p.research = Math.max(1, p.research);
-    p.i += 2;
-    p.s += 1;
-    p.slots += 2;
-    p.repStage = 2;
-    scheduleStage(c, e, 3, stageDelay(p, STAGE_DELAYS[2]));
-  } else {
-    if (p.i < STAGE3_COST) {
-      g.waiting.push(e);
-      return false;
-    }
-    p.i -= STAGE3_COST;
-    p.yard = true;
-    p.rep = true;
-    p.slots += 1;
-    p.repStage = 3;
-    p.cool = g.turn + REPLICATOR_COOLDOWN;
-    p.nextGeneration = e.auto && e.from !== 0;
-    if (e.auto && e.from !== 0 && independent(g.stars[e.from]!.site)) {
-      if (!g.chain) log(g, "自動探査・現地生産・植民の連鎖が成立（" + b.name + "）。", true);
-      g.chain = true;
-    }
-    dock(g, e.card);
-    log(g, b.name + "で自己複製プラントが稼働。", true);
-  }
-  c.ev.push({ kind: "replicator_stage", year: g.year, to: b.id, stage });
-  notice(c, b.id, "probe", { card: e.card });
-  return true;
-}
-
-// ---------------------------------------------------------------------------
-// Turn-boundary economy
-// ---------------------------------------------------------------------------
-
-/**
- * Local production and upkeep (DESIGN.md §1). Off-Earth habitats pay 1 I; a system
- * that cannot pay stagnates, which removes it from independence and automation.
- */
-export function produce(c: Ctx): void {
-  const { g } = c;
-  for (const b of g.stars) {
-    const p = b.site;
-    if (!p.hab) {
-      if (p.factory) p.i += p.industry;
-      continue;
-    }
-    p.s += p.research;
-    if (b.id === 0) {
-      p.i += p.industry;
-      continue;
-    }
-    const available = p.i + p.industry;
-    if (available < UPKEEP) {
-      p.i = available;
-      if (!p.stagnant) {
-        p.stagnant = true;
-        c.ev.push({ kind: "site_stagnated", year: g.year, systemId: b.id });
-        log(g, b.name + "は維持費を賄えず停滞。", true);
-        notice(c, b.id, "moon");
-      }
-    } else {
-      p.i = available - UPKEEP;
-      if (p.stagnant) {
-        p.stagnant = false;
-        log(g, b.name + "が維持費を回復し停滞を脱した。", true);
-        notice(c, b.id, "moon");
-      }
-    }
-  }
-}
-
-/** Staged Dyson swarm: 0 → 1% → 10% → 50% → 100% capture, one stage per funded turn. */
-export function advanceSwarms(c: Ctx): void {
-  const { g } = c;
-  for (const b of g.stars) {
-    const p = b.site;
-    if (!p.hab || !p.project || p.stagnant) continue;
-    const idx = SWARM_STAGES.findIndex((x) => x > p.swarm);
-    if (idx < 0) continue;
-    const cost = p.policies.includes("build") ? SWARM_COST - 1 : SWARM_COST;
-    if (p.i - cost < buffer(p)) continue;
-    p.i -= cost;
-    p.swarm = SWARM_STAGES[idx]!;
-    p.industry += SWARM_INDUSTRY[idx]!;
-    c.ev.push({ kind: "swarm_stage", year: g.year, systemId: b.id, capture: p.swarm });
-    if (p.swarm >= 1) log(g, b.name + "のダイソンスウォームが恒星光の全捕集に到達。", true);
-    notice(c, b.id, "swarm");
-  }
-}
-
-/**
- * Expedition target (DESIGN.md §7 step 3): unreserved candidates scored by distance over
- * local resources, so replicators favour rich systems within reach. Scouts go nearest.
- */
-function chooseTarget(g: GameState, from: Star, replicate: boolean): Star | undefined {
-  let best: Star | undefined;
-  let score = Infinity;
-  for (const s of g.stars) {
-    if (s.id === from.id || g.reserved.includes(s.id)) continue;
-    if (replicate ? s.site.hab || s.site.repStage > 0 : s.site.survey) continue;
-    const d = distance(from, s);
-    const v = replicate ? d / s.rich : d;
-    if (v < score || (v === score && best && s.id < best.id)) {
-      score = v;
-      best = s;
-    }
-  }
-  return best;
-}
-
-function eligibleLauncher(g: GameState, p: Site): boolean {
-  return (
-    p.yard &&
-    p.factory &&
-    independent(p) &&
-    p.cool <= g.turn &&
-    (p.rep || p.policies.includes("expand"))
+    star.name +
+      "の" +
+      archetypeLabels[civ.archetype].name +
+      "から「" +
+      def.name +
+      "」の設計図を受信" +
+      localYear(e.sentYear ?? e.at - solDistance(star)) +
+      "。",
   );
 }
 
+/** Accepting a gift adds the evolved blueprint to the discard pile. */
+export function acceptGift(g: GameState, key: CardKey): CardInstance {
+  const card = createCard(g, key);
+  g.discard.push(card);
+  return card;
+}
+
+function hasTags(
+  tags: readonly CardTag[],
+  groups: MegastructureRecipe["requiredTagGroups"],
+): boolean {
+  return groups.every((group) => group.some((t) => tags.includes(t)));
+}
+
 /**
- * Policy-driven automation under fixed per-turn budgets. Replicator plants run their
- * programme by themselves; other shipyards launch only under the expansion policy.
+ * Whether a recipe's tags and prerequisites are satisfied at a star (or network-wide).
+ * `view` "truth" drives local construction; "known" is what the command post can verify
+ * from systems and completions it has received.
  */
-export function automate(c: Ctx): void {
-  const { g } = c;
-  let actions = AUTO_ACTION_BUDGET;
-  for (const b of g.stars) {
-    const p = b.site;
-    if (!p.hab || p.stagnant || actions <= 0) continue;
-    if (
-      p.policies.includes("archive") &&
-      p.research >= 1 &&
-      !p.archive &&
-      p.slots < MAX_SLOTS &&
-      p.i - ARCHIVE_COST >= buffer(p)
-    ) {
-      p.i -= ARCHIVE_COST;
-      p.archive = true;
-      p.slots++;
-      actions--;
-      c.ev.push({ kind: "facility_installed", year: g.year, to: b.id, key: "archive" });
-      log(g, b.name + "が保存方針で知識アーカイブを整備。", b.id !== g.command);
-      notice(c, b.id, "archive");
-    }
-    if (actions > 0 && p.policies.includes("research") && p.i >= 4 && p.i - 2 >= buffer(p)) {
-      p.i -= 2;
-      p.s += 1;
-      actions--;
-    }
-  }
-  const expand = (s: Star): number => Number(s.site.policies.includes("expand"));
-  const launchers = g.stars
-    .filter((s) => eligibleLauncher(g, s.site))
-    .sort(
-      (a, b) => expand(b) - expand(a) || Number(b.site.rep) - Number(a.site.rep) || a.id - b.id,
+export function recipeSatisfied(
+  g: GameState,
+  recipe: MegastructureRecipe,
+  star?: Star,
+  view: "truth" | "known" = "truth",
+): boolean {
+  const settled = view === "known" ? knownSettledOffEarth(g) : settledOffEarth(g);
+  const completed = (id: MegastructureId, starId?: SystemId) =>
+    g.megastructures.some(
+      (m) =>
+        m.id === id &&
+        (view === "known" ? isKnownCompleted(m) : m.completed) &&
+        (starId === undefined || m.starId === starId),
     );
-  let launches = AUTO_LAUNCH_BUDGET;
-  for (const b of launchers) {
-    if (launches <= 0) break;
-    const p = b.site;
-    const hull = p.rep ? "replicator" : "scout";
-    if (!selectInterstellarPropulsion(p.tech, hull)) continue;
-    const cost = p.rep ? AUTO_PROBE_COST : AUTO_SCOUT_COST;
-    if (p.i - cost < buffer(p)) continue;
-    const target = chooseTarget(g, b, p.rep);
-    if (!target) continue;
-    p.i -= cost;
-    p.cool = g.turn + (p.policies.includes("expand") ? 1 : REPLICATOR_COOLDOWN);
-    launches--;
-    launch(c, b.id, target.id, p.rep ? "probe" : "scout", hull, {
-      card: asCardInstanceId(0),
-      auto: true,
-      policies: p.policies,
-    });
+  if (recipe.networkWide) {
+    const first = recipe.requiredTagGroups[0] ?? [];
+    const hosts = settled.filter((s) => first.some((t) => s.tags.includes(t)));
+    if (hosts.length < (recipe.minStars ?? 1)) return false;
+    const union = [...new Set(settled.flatMap((s) => s.tags))];
+    if (!hasTags(union, recipe.requiredTagGroups)) return false;
+    return !recipe.requiresMega || completed(recipe.requiresMega);
+  }
+  if (!star || !settled.some((s) => s.id === star.id)) return false;
+  if (!hasTags(star.tags, recipe.requiredTagGroups)) return false;
+  return !recipe.requiresMega || completed(recipe.requiresMega, star.id);
+}
+
+/**
+ * Tag-based combo checker (DESIGN.md §6.1). Local recipes start at most once per star;
+ * network-wide recipes once overall, hosted by the oldest qualifying civilization.
+ */
+export function checkMegastructures(c: Ctx, origin: Origin): void {
+  const { g } = c;
+  for (const recipe of MEGASTRUCTURE_RECIPES) {
+    if (recipe.networkWide) {
+      if (g.megastructures.some((m) => m.id === recipe.id)) continue;
+      if (!recipeSatisfied(g, recipe)) continue;
+      const first = recipe.requiredTagGroups[0] ?? [];
+      const host = settledOffEarth(g)
+        .filter((s) => first.some((t) => s.tags.includes(t)))
+        .sort((a, b) => (a.civId ?? 0) - (b.civId ?? 0) || a.id - b.id)[0]!;
+      startMegastructure(c, recipe, host, origin);
+      continue;
+    }
+    for (const star of settledOffEarth(g)) {
+      if (g.megastructures.some((m) => m.id === recipe.id && m.starId === star.id)) continue;
+      if (recipeSatisfied(g, recipe, star)) startMegastructure(c, recipe, star, origin);
+    }
   }
 }
 
-export function lineageOf(g: GameState, civ: CivilizationId) {
-  return g.lineages.find((l) => l.id === civ);
+function startMegastructure(c: Ctx, recipe: MegastructureRecipe, star: Star, origin: Origin): void {
+  const { g } = c;
+  const record: MegastructureRecord = {
+    id: recipe.id,
+    starId: star.id,
+    progress: 0,
+    completed: false,
+    startedYear: g.year,
+    knownProgress: origin === "earth" ? 0 : null,
+  };
+  g.megastructures.push(record);
+  c.ev.push({ kind: "megastructure_started", year: g.year, megaId: recipe.id, starId: star.id });
+  log(g, star.name + "で" + recipe.name + "が着工した。", origin === "local");
+  if (origin === "local")
+    scheduleIntel(c, star, { megaId: recipe.id, topic: "megastructure", progress: 0 });
+  scheduleMegaStep(c, record, 0);
+}
+
+function scheduleMegaStep(c: Ctx, m: MegastructureRecord, index: number): void {
+  const step = MEGA_STEPS[m.id][index];
+  if (!step) return;
+  schedule(c.g, {
+    kind: "mega_step",
+    at: c.g.year + step.years + randInt(c.g, 0, MEGA_JITTER),
+    starId: m.starId,
+    megaId: m.id,
+  });
+}
+
+/**
+ * One construction step in true local time; completion may unlock tiered recipes and
+ * replicator ships. Earth hears of each step only when its light-speed signal arrives.
+ */
+export function advanceMegastructure(c: Ctx, e: ScheduledEvent): void {
+  const { g } = c;
+  const m = g.megastructures.find((x) => x.id === e.megaId && x.starId === e.starId);
+  if (!m || m.completed) return;
+  const steps = MEGA_STEPS[m.id];
+  const index = steps.findIndex((s) => s.progress > m.progress + 1e-9);
+  if (index < 0) return;
+  m.progress = steps[index]!.progress;
+  const star = g.stars[m.starId]!;
+  const recipe = recipeOf(m.id);
+  const last = index === steps.length - 1;
+  if (last) {
+    m.progress = 1;
+    m.completed = true;
+    m.completedYear = g.year;
+  }
+  scheduleIntel(c, star, { megaId: m.id, topic: "megastructure", progress: m.progress });
+  if (!last) {
+    log(
+      g,
+      star.name + "の" + recipe.name + "が" + Math.round(m.progress * 100) + "%に達した。",
+      true,
+    );
+    scheduleMegaStep(c, m, index + 1);
+    return;
+  }
+  c.ev.push({ kind: "megastructure_completed", year: g.year, megaId: m.id, starId: m.starId });
+  log(g, star.name + "の" + recipe.name + "が完成した。", true);
+  if (m.id === "replicator_net" && star.civId !== null) scheduleAutoSeed(c, star.id, star.civId);
+  checkMegastructures(c, "local");
+}
+
+function pendingAutoSeeds(g: GameState, civId: CivilizationId): ScheduledEvent[] {
+  return g.queue.filter((e) => e.kind === "auto_seed" && e.civId === civId);
+}
+
+/**
+ * Sends the next replicator ship from `fromId` to the nearest empty system in range
+ * (DESIGN.md §7). Bounded by AUTO_SEED_CAP per civilization; never targets a system that
+ * is settled, already targeted by a replicator, or bound by an Earth expedition.
+ */
+export function scheduleAutoSeed(c: Ctx, fromId: SystemId, civId: CivilizationId): boolean {
+  const { g } = c;
+  const civ = civOf(g, civId);
+  if (!civ) return false;
+  if (civ.autonomyCount + pendingAutoSeeds(g, civId).length >= AUTO_SEED_CAP) return false;
+  const from = g.stars[fromId]!;
+  const targeted = new Set(g.queue.filter((e) => e.kind === "auto_seed").map((e) => e.starId));
+  const reserved = new Set(g.expeditions.filter((e) => !e.reported).map((e) => e.to));
+  const target = byDistance(g.stars, from).find(
+    (s) =>
+      s.id !== 0 &&
+      s.civId === null &&
+      !targeted.has(s.id) &&
+      !reserved.has(s.id) &&
+      distance(from, s) <= AUTO_SEED_RANGE,
+  );
+  if (!target) return false;
+  schedule(g, {
+    kind: "auto_seed",
+    at: g.year + distance(from, target) / AUTO_SEED_BETA + AUTO_SEED_BUILD_YEARS,
+    starId: target.id,
+    fromStar: from.id,
+    civId,
+  });
+  return true;
+}
+
+/**
+ * A replicator ship lands in true local time: the empty system joins the network and
+ * builds the next ship. Earth learns of the new colony only from the light-speed signal.
+ */
+export function landAutoSeed(c: Ctx, e: ScheduledEvent): void {
+  const { g } = c;
+  const civ = civOf(g, e.civId ?? null);
+  if (!civ || e.fromStar === undefined) return;
+  const target = g.stars[e.starId]!;
+  let next: SystemId = e.fromStar;
+  if (target.civId === null) {
+    target.civId = civ.id;
+    target.archetype = civ.archetype;
+    target.selfSustaining = true;
+    target.autoSeeded = true;
+    mergeTags(target, AUTO_SEED_TAGS);
+    civ.autonomyCount++;
+    next = target.id;
+    c.ev.push({
+      kind: "auto_seeded",
+      year: g.year,
+      fromStar: e.fromStar,
+      toStar: target.id,
+      civId: civ.id,
+    });
+    log(g, g.stars[e.fromStar]!.name + "の自己複製船が" + target.name + "に工場を築いた。", true);
+    scheduleIntel(c, target, { topic: "auto_seed", civId: civ.id, fromStar: e.fromStar });
+    checkMegastructures(c, "local");
+  }
+  // Self-replication branches: the new system builds a ship and so does the sender,
+  // bounded by AUTO_SEED_CAP per lineage (landed + in flight).
+  scheduleAutoSeed(c, next, civ.id);
+  if (next !== e.fromStar) scheduleAutoSeed(c, e.fromStar, civ.id);
+}
+
+/**
+ * Earth receives news of a local fact (DESIGN.md §6.4): a replicator colony becomes a
+ * known settled system, or a megastructure's known progress catches up with the signal.
+ * Only now does the command post's map, route progress and chronicle change.
+ */
+export function receiveIntel(c: Ctx, e: ScheduledEvent): void {
+  const { g } = c;
+  const star = g.stars[e.starId]!;
+  const sentYear = e.sentYear ?? g.year;
+  if (e.topic === "auto_seed") {
+    if (star.civId === null) return;
+    if (star.status !== "evolved") star.status = "settled";
+    revealStar(star);
+    star.received = g.year;
+    const from = e.fromStar === undefined ? "" : g.stars[e.fromStar]!.name + "の";
+    log(
+      g,
+      from +
+        "自己複製船が" +
+        star.name +
+        "に工場を築いたとの信号を受信" +
+        localYear(sentYear) +
+        "。",
+    );
+    c.ev.push({
+      kind: "intel_received",
+      year: g.year,
+      sentYear,
+      starId: star.id,
+      topic: "auto_seed",
+    });
+    recordGrowth(g);
+    return;
+  }
+  const m = g.megastructures.find((x) => x.id === e.megaId && x.starId === e.starId);
+  const p = e.progress ?? 0;
+  if (!m || (m.knownProgress !== null && m.knownProgress >= p)) return;
+  m.knownProgress = p;
+  star.received = g.year;
+  const recipe = recipeOf(m.id);
+  const what =
+    p >= 1 ? "が完成した" : p > 0 ? "が" + Math.round(p * 100) + "%に達した" : "が着工した";
+  log(g, star.name + "の" + recipe.name + what + "との信号を受信" + localYear(sentYear) + "。");
+  c.ev.push({
+    kind: "intel_received",
+    year: g.year,
+    sentYear,
+    starId: star.id,
+    topic: "megastructure",
+    megaId: m.id,
+    progress: p,
+  });
 }
