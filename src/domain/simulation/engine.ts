@@ -1,710 +1,735 @@
 /**
- * Pure deterministic reducer (DESIGN.md §10): `reduceTransition(state, cmd)` never mutates
- * its input and returns either the next state with the domain facts it produced, or a
- * refusal reason. Events resolve in (atYear, kindPriority, seq) order up to each turn
- * boundary; reports, orders, research and policies travel at light speed.
+ * Pure deterministic reducer of the 2.0 ruleset (DESIGN.md §2, §3, §10).
+ * `reduceTransition(state, cmd)` never mutates its input: it returns the next state with
+ * the domain facts it produced, or a refusal reason. Time only moves on `advance`, which
+ * resolves scheduled events in (at, kindPriority, seq) order until the player has a
+ * decision to make, a victory route completes, or the deadline is reached. Victory and
+ * defeat are settled only once every received report and transmission is decided.
  */
-import { catalog } from "../../content/catalog.ts";
-import { discoveryStories } from "../../content/events.ts";
+import { catalog, STARTER_DECK, victoryRouteLabels } from "../../content/catalog.ts";
+import { phenomenonInfo } from "../../content/events.ts";
 import { ja } from "../../content/ja.ts";
-import { buyReason, effectOf, fillMarket, playReason, rotateMarket } from "../cards/cards.ts";
 import {
-  advanceSwarms,
-  applyCharter,
-  applyDirective,
-  automate,
-  buildHabitat,
-  install,
-  LOCAL_BUILD_COST,
-  MAX_SLOTS,
-  POLICY_MODES,
-  policyReason,
-  probeArrival,
-  produce,
-  receivePolicyOrder,
-  replicatorStage,
-  setLocalPolicies,
-  settleColony,
+  ackGiftReason,
+  activeExpeditions,
+  advanceReason,
+  defOf,
+  HAND_SIZE,
+  holdReason,
+  IDLE_ADVANCE_YEARS,
+  launchReason,
+  maxConcurrentExpeditions,
+  observeReason,
+  RESEARCH_MAX,
+  RESEARCH_TRACKS,
+  researchReason,
+  researchThreshold,
+  resolveOutcomeReason,
+  scanGain,
+  scanPower,
+} from "../cards/cards.ts";
+import {
+  acceptGift,
+  advanceMegastructure,
+  landAutoSeed,
+  plantCardOnStar,
+  receiveEvolution,
+  receiveIntel,
+  revealStar,
 } from "../civilization/civilization.ts";
-import { generateGalaxy, START_YEAR } from "../galaxy/galaxy.ts";
-import { distance, flight, selectInterstellarPropulsion } from "../physics/physics.ts";
-import { era, MAX_TURNS, stepYears, win } from "../scenarios/earthless.ts";
+import { buildHypotheses, generateGalaxy, pickFeaturedTargets } from "../galaxy/galaxy.ts";
+import { isKnownSettled } from "../knowledge.ts";
+import { SALVAGE_REWARDS } from "../galaxy/profiles.ts";
 import {
-  asBeta,
-  asCardInstanceId,
-  asCivId,
+  commDelay,
+  computeExpeditionSpec,
+  evaluateMatch,
+  flight,
+  matchAgainst,
+  solDistance,
+} from "../physics/physics.ts";
+import {
+  checkVictory,
+  DEADLINE_YEAR,
+  RULESET,
+  SCENARIO_ID,
+  START_YEAR,
+} from "../scenarios/diaspora2.ts";
+import {
+  asEventSeq,
   asSystemId,
   asYear,
-  type CardInstance,
   type CardKey,
   type Cmd,
-  type DomainEvent,
+  type Expedition,
   type GameState,
-  type PolicyMode,
+  type ResearchProgress,
+  type ResearchTrack,
   type ScheduledEvent,
-  type Star,
-  type TechId,
   type Transition,
 } from "../types.ts";
 import {
   createCard,
-  dock,
-  forecastReport,
-  launch,
+  DECISION_KINDS,
+  drawTo,
   log,
-  messageAt,
-  MISSION_KEYS,
-  notice,
-  release,
-  reserve,
-  retireTransit,
+  nextSeq,
+  random,
+  recordGrowth,
   schedule,
   shuffle,
-  SURVEY_KEYS,
-  union,
+  take,
   type Ctx,
 } from "./kernel.ts";
 import { seedRng } from "./rng.ts";
 
-export const HAND_SIZE = 5;
-/** Upper bound on events resolved in one turn; exceeding it signals a runaway loop. */
-export const MAX_EVENTS_PER_TURN = 50_000;
-export const INITIAL_MARKET: readonly CardKey[] = ["fusion", "factory", "lab", "scope", "moon"];
+/** Upper bound on events resolved by one `advance`; exceeding it signals a runaway loop. */
+export const MAX_EVENTS_PER_ADVANCE = 10_000;
+/** Reward options offered by a successful first survey, a revisit, and a partial outcome. */
+export const SUCCESS_REWARD_OPTIONS = 3;
+export const REVISIT_REWARD_OPTIONS = 2;
+export const PARTIAL_REWARD_OPTIONS = 2;
+/** Upper bound on cards in one launch command accepted from untrusted input. */
+export const MAX_LAUNCH_IDS = 8;
 
 export function newGame(seed = 2050): GameState {
   const galaxy = generateGalaxy(seedRng(seed));
   const g: GameState = {
-    version: 2,
-    scenarioId: "earthless-humanity",
-    ruleset: "hard-sf",
+    version: 3,
+    scenarioId: SCENARIO_ID,
+    ruleset: RULESET,
     seed,
     rng: galaxy.rng,
-    turn: 1,
+    cycle: 1,
     year: asYear(START_YEAR),
+    deadlineYear: asYear(DEADLINE_YEAR),
     serial: 0,
     hand: [],
+    heldIds: [],
     deck: [],
     discard: [],
-    played: [],
-    permanent: [],
-    retired: [],
     transit: [],
-    market: [...INITIAL_MARKET],
-    buys: 0,
-    retiredThisTurn: false,
+    planted: [],
     stars: galaxy.stars,
+    featuredTargets: [],
+    expeditions: [],
     queue: [],
-    reserved: [],
-    flights: [],
-    waiting: [],
-    choices: [],
+    pendingOutcomes: [],
+    pendingGifts: [],
+    civilizations: [],
+    megastructures: [],
+    research: { propulsion: 0, propulsionXp: 0, hull: 0, hullXp: 0, comms: 0, commsXp: 0 },
+    evolvedReceived: 0,
+    overtakes: 0,
     history: [],
     commands: [],
-    chain: false,
-    lineages: [
-      { id: asCivId(0), parent: asCivId(-1), year: asYear(START_YEAR), home: asSystemId(0) },
-    ],
-    command: asSystemId(0),
+    growth: [{ year: asYear(START_YEAR), count: 1 }],
     done: false,
-    growth: [1],
-    overtakes: 0,
+    won: false,
+    victoryRoute: null,
   };
-  const start: CardKey[] = ["industry", "science", "shuttle", "industry", "science"];
-  g.hand = start.map((k) => createCard(g, k));
-  const deck: CardKey[] = ["industry", "industry", "industry", "science", "science"];
-  g.deck = deck.map((k) => createCard(g, k));
+  g.deck = STARTER_DECK.map((k) => createCard(g, k));
   shuffle(g, g.deck);
-  log(g, "太陽系から星間文明の記録を開始。");
+  drawTo(g, HAND_SIZE);
+  g.featuredTargets = pickFeaturedTargets(g);
+  log(g, "西暦2050年、太陽系から最初の恒星間遠征の準備が始まった。");
   return g;
 }
 
 // ---------------------------------------------------------------------------
-// Command validation
+// Command shape and validation
 // ---------------------------------------------------------------------------
 
-const CMD_KINDS = ["play", "buy", "retire", "choice", "policy", "end", "command"] as const;
+const CMD_KINDS: readonly Cmd["kind"][] = [
+  "launch",
+  "observe",
+  "research",
+  "hold",
+  "advance",
+  "resolveOutcome",
+  "ackGift",
+];
+
+const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v);
 
 /** Runtime shape check for untrusted commands (saves, UI). "" when well-formed. */
 export function cmdShapeReason(cmd: unknown, starCount: number): string {
-  if (!cmd || typeof cmd !== "object") return ja.errors.unknownCommand;
+  if (!cmd || typeof cmd !== "object" || Array.isArray(cmd)) return ja.errors.unknownCommand;
   const c = cmd as Record<string, unknown>;
-  if (!CMD_KINDS.includes(c["kind"] as (typeof CMD_KINDS)[number])) return ja.errors.unknownCommand;
-  const int = (v: unknown) => typeof v === "number" && Number.isInteger(v);
-  const star = (v: unknown) => int(v) && (v as number) >= 0 && (v as number) < starCount;
-  switch (c["kind"]) {
-    case "play":
-      return int(c["id"]) && star(c["target"]) ? "" : ja.errors.unknownCommand;
-    case "retire":
-      return int(c["id"]) ? "" : ja.errors.unknownCommand;
-    case "buy":
-      return typeof c["key"] === "string" && Object.hasOwn(catalog, c["key"])
-        ? ""
-        : ja.errors.unknownCommand;
-    case "choice":
-      return int(c["n"]) ? "" : ja.errors.invalidChoice;
-    case "command":
-      return star(c["target"]) ? "" : ja.errors.unknownCommand;
-    case "policy": {
-      const p = c["policies"];
-      return star(c["target"]) &&
-        Array.isArray(p) &&
-        p.length <= 2 &&
-        p.every((m) => POLICY_MODES.includes(m as PolicyMode))
-        ? ""
-        : ja.errors.unknownCommand;
+  const kind = c["kind"];
+  if (typeof kind !== "string" || !CMD_KINDS.includes(kind as Cmd["kind"]))
+    return ja.errors.unknownCommand;
+  const star = (v: unknown) => isInt(v) && v >= 0 && v < starCount;
+  switch (kind as Cmd["kind"]) {
+    case "launch": {
+      const ids = c["cardIds"];
+      if (!Array.isArray(ids) || ids.length > MAX_LAUNCH_IDS || !ids.every(isInt))
+        return ja.errors.unknownCommand;
+      return star(c["target"]) ? "" : ja.errors.selectTarget;
     }
-    default:
+    case "observe":
+      if (!isInt(c["cardId"])) return ja.errors.unknownCommand;
+      return star(c["target"]) ? "" : ja.errors.selectTarget;
+    case "research":
+      if (!isInt(c["cardId"])) return ja.errors.unknownCommand;
+      return RESEARCH_TRACKS.includes(c["track"] as ResearchTrack) ? "" : ja.errors.invalidTrack;
+    case "hold":
+      return isInt(c["cardId"]) ? "" : ja.errors.unknownCommand;
+    case "advance":
       return "";
+    case "resolveOutcome":
+      if (!isInt(c["outcomeId"]) || !isInt(c["rewardIndex"])) return ja.errors.invalidChoice;
+      return c["plantCardId"] === undefined || isInt(c["plantCardId"])
+        ? ""
+        : ja.errors.invalidPlant;
+    case "ackGift":
+      return isInt(c["giftId"]) && typeof c["accept"] === "boolean" ? "" : ja.errors.invalidGift;
   }
 }
 
-function cloneCmd(cmd: Cmd): Cmd {
+/** Plain-data copy of a well-formed command (drops unknown properties). */
+export function cloneCmd(cmd: Cmd): Cmd {
   switch (cmd.kind) {
-    case "play":
-      return { kind: "play", id: cmd.id, target: cmd.target };
-    case "buy":
-      return { kind: "buy", key: cmd.key };
-    case "retire":
-      return { kind: "retire", id: cmd.id };
-    case "choice":
-      return { kind: "choice", n: cmd.n };
-    case "policy":
-      return { kind: "policy", target: cmd.target, policies: [...cmd.policies] };
-    case "command":
-      return { kind: "command", target: cmd.target };
-    case "end":
-      return { kind: "end" };
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Card effects
-// ---------------------------------------------------------------------------
-
-function research(c: Ctx, card: CardInstance, techId: TechId): void {
-  const { g } = c;
-  const home = g.stars[g.command]!;
-  if (!home.site.tech.includes(techId)) home.site.tech.push(techId);
-  g.permanent.push(card);
-  c.ev.push({ kind: "tech_researched", year: g.year, techId, atSystem: home.id });
-  log(g, catalog[card.key].name + "の研究が" + home.name + "で完了。");
-  for (const s of g.stars) {
-    if (s.id === home.id || !(s.site.hab || s.site.repStage > 0)) continue;
-    schedule(g, {
-      kind: "tech",
-      at: messageAt(g, home.id, s.id),
-      from: home.id,
-      to: s.id,
-      key: card.key,
-      card: card.id,
-      auto: false,
-      parent: home.site.civ,
-    });
-  }
-}
-
-/** Light-speed construction or policy order; materials are drawn on arrival. */
-function sendOrder(c: Ctx, card: CardInstance, b: Star): void {
-  const { g } = c;
-  const home = g.stars[g.command]!;
-  g.transit.push(card);
-  schedule(g, {
-    kind: "order",
-    at: messageAt(g, home.id, b.id),
-    from: home.id,
-    to: b.id,
-    key: card.key,
-    card: card.id,
-    auto: false,
-    parent: home.site.civ,
-  });
-  c.ev.push({ kind: "order_queued", year: g.year, to: b.id, key: card.key });
-  log(g, b.name + "へ" + catalog[card.key].name + "の指令を送信。");
-}
-
-/** O'Neill cylinder crew: one order travelling at colony-ship cruise speed. */
-function sendHabitat(c: Ctx, card: CardInstance, b: Star): void {
-  const { g } = c;
-  const home = g.stars[g.command]!;
-  const spec = selectInterstellarPropulsion(home.site.tech, "colony")!;
-  const f = flight(distance(home, b), spec.beta);
-  g.transit.push(card);
-  reserve(g, b.id);
-  const e = schedule(g, {
-    kind: "order",
-    at: g.year + f.years,
-    from: home.id,
-    to: b.id,
-    key: card.key,
-    card: card.id,
-    auto: false,
-    parent: home.site.civ,
-    beta: spec.beta,
-  });
-  e.cargoTech = [...home.site.tech];
-  g.flights.push({
-    id: e.seq,
-    from: home.id,
-    to: b.id,
-    key: card.key,
-    hull: "colony",
-    propulsion: spec.id,
-    beta: spec.beta,
-    departure: g.year,
-    arrival: e.at,
-    report: forecastReport(g, e.at, b.id, e.cargoTech),
-    properYears: f.proper,
-  });
-  c.ev.push({ kind: "order_queued", year: g.year, to: b.id, key: card.key });
-  c.ev.push({
-    kind: "mission_launched",
-    year: g.year,
-    from: home.id,
-    to: b.id,
-    key: card.key,
-    beta: spec.beta,
-    auto: false,
-  });
-  log(g, b.name + "へオニールシリンダー建設団を派遣。");
-}
-
-function play(c: Ctx, cmd: Cmd & { kind: "play" }): string {
-  const { g } = c;
-  const i = g.hand.findIndex((x) => x.id === cmd.id);
-  if (i < 0) return ja.errors.notInHand;
-  const card = g.hand[i]!;
-  const reason = playReason(g, card, cmd.target);
-  if (reason) return reason;
-  g.hand.splice(i, 1);
-  const home = g.stars[g.command]!;
-  const b = g.stars[cmd.target]!;
-  const local = b.id === home.id;
-  const effect = effectOf(card.key);
-  c.ev.push({ kind: "card_played", year: g.year, cardId: card.id, key: card.key, target: b.id });
-  switch (effect.kind) {
-    case "gain":
-      home.site.i += effect.resource.industry;
-      home.site.s += effect.resource.science;
-      g.played.push(card);
-      break;
-    case "unlock":
-      research(c, card, effect.techId);
-      break;
     case "launch":
-      if (local) {
-        const bonus = effect.solarSurveyBonus ?? { industry: 0, science: 0 };
-        home.site.i += bonus.industry;
-        home.site.s += bonus.science;
-        g.played.push(card);
-        log(g, home.name + "内を調査し、工業力 " + bonus.industry + " を回収。");
-      } else {
-        g.transit.push(card);
-        launch(c, home.id, b.id, card.key, effect.hullId, {
-          card: card.id,
-          auto: false,
-          policies: home.site.policies,
-        });
-        log(g, b.name + "へ" + catalog[card.key].name + "を派遣。");
-      }
-      break;
-    case "install":
-      if (effect.facilityId === "habitat") sendHabitat(c, card, b);
-      else if (local) {
-        install(c, b.id, card.key);
-        g.permanent.push(card);
-      } else sendOrder(c, card, b);
-      break;
-    case "setPolicy":
-      if (effect.policyKind === "directive" && local) {
-        applyDirective(c, b.id);
-        g.permanent.push(card);
-        notice(c, b.id, card.key);
-      } else sendOrder(c, card, b);
-      break;
-    case "startProject":
-      if (local) {
-        install(c, b.id, card.key);
-        g.permanent.push(card);
-      } else sendOrder(c, card, b);
-      break;
+      return { kind: "launch", cardIds: [...cmd.cardIds], target: cmd.target };
+    case "observe":
+      return { kind: "observe", cardId: cmd.cardId, target: cmd.target };
+    case "research":
+      return { kind: "research", cardId: cmd.cardId, track: cmd.track };
+    case "hold":
+      return { kind: "hold", cardId: cmd.cardId };
+    case "advance":
+      return { kind: "advance" };
+    case "resolveOutcome":
+      return cmd.plantCardId === undefined
+        ? { kind: "resolveOutcome", outcomeId: cmd.outcomeId, rewardIndex: cmd.rewardIndex }
+        : {
+            kind: "resolveOutcome",
+            outcomeId: cmd.outcomeId,
+            rewardIndex: cmd.rewardIndex,
+            plantCardId: cmd.plantCardId,
+          };
+    case "ackGift":
+      return { kind: "ackGift", giftId: cmd.giftId, accept: cmd.accept };
   }
-  return "";
 }
 
-function buy(c: Ctx, key: CardKey): string {
-  const { g } = c;
-  const reason = buyReason(g, key);
-  if (reason) return reason;
-  const p = g.stars[g.command]!.site;
-  const [ci, cs] = catalog[key].cost;
-  p.i -= ci;
-  p.s -= cs;
-  g.buys++;
-  const idx = g.market.indexOf(key);
-  if (idx >= 0) g.market[idx] = null;
-  g.discard.push(createCard(g, key));
-  c.ev.push({ kind: "card_bought", year: g.year, key });
-  return "";
-}
-
-function choose(c: Ctx, n: number): string {
-  const { g } = c;
-  const id = g.choices[0];
-  if (id === undefined || !Number.isInteger(n) || n < 0 || n > 2) return ja.errors.invalidChoice;
-  g.choices.shift();
-  const star = g.stars[id]!;
-  const story = discoveryStories[star.signal]!;
-  const option = story.options[n as 0 | 1 | 2];
-  const home = g.stars[g.command]!.site;
-  const r = option.reward;
-  switch (r.kind) {
-    case "card":
-      g.discard.push(createCard(g, r.key));
-      break;
-    case "resource":
-      home.i += r.industry;
-      home.s += r.science;
-      break;
-    case "card_and_resource":
-      g.discard.push(createCard(g, r.key));
-      home.i += r.industry;
-      home.s += r.science;
-      break;
-    case "local_boost":
-      home.industry += r.industryDelta;
-      home.research += r.researchDelta;
-      if (r.archive) home.archive = true;
-      break;
+/** Rule-level validation of a well-formed command; "" when allowed. */
+export function commandReason(g: GameState, cmd: Cmd): string {
+  switch (cmd.kind) {
+    case "launch":
+      return launchReason(g, cmd.cardIds, cmd.target);
+    case "observe":
+      return observeReason(g, cmd.cardId, cmd.target);
+    case "research":
+      return researchReason(g, cmd.cardId, cmd.track);
+    case "hold":
+      return holdReason(g, cmd.cardId);
+    case "advance":
+      return advanceReason(g);
+    case "resolveOutcome":
+      return resolveOutcomeReason(g, cmd.outcomeId, cmd.rewardIndex, cmd.plantCardId);
+    case "ackGift":
+      return ackGiftReason(g, cmd.giftId);
   }
-  c.ev.push({ kind: "discovery_resolved", year: g.year, systemId: id, choiceIndex: n });
-  log(g, star.name + "の発見「" + story.title + "」— " + option.label + "。");
-  return "";
-}
-
-function retire(c: Ctx, id: number): string {
-  const { g } = c;
-  const i = g.hand.findIndex((x) => x.id === id);
-  const p = g.stars[g.command]!.site;
-  if (i < 0) return ja.errors.notInHand;
-  if (g.retiredThisTurn || p.s < 1) return ja.errors.retireLimit;
-  p.s--;
-  g.retiredThisTurn = true;
-  const [card] = g.hand.splice(i, 1);
-  g.retired.push(card!);
-  c.ev.push({ kind: "card_retired", year: g.year, cardId: card!.id, key: card!.key });
-  return "";
-}
-
-function policy(c: Ctx, cmd: Cmd & { kind: "policy" }): string {
-  const { g } = c;
-  const reason = policyReason(g, cmd.target, cmd.policies);
-  if (reason) return reason;
-  const home = g.stars[g.command]!;
-  const b = g.stars[cmd.target]!;
-  if (b.id === home.id) {
-    setLocalPolicies(c, b.id, cmd.policies);
-    log(g, b.name + "の方針を即時更新。");
-    return "";
-  }
-  schedule(g, {
-    kind: "policy",
-    at: messageAt(g, home.id, b.id),
-    from: home.id,
-    to: b.id,
-    key: "directive",
-    card: asCardInstanceId(0),
-    auto: false,
-    parent: home.site.civ,
-    policies: [...cmd.policies],
-  });
-  c.ev.push({ kind: "order_queued", year: g.year, to: b.id, key: "directive" });
-  log(g, b.name + "へ方針指令を光速で送信。");
-  return "";
-}
-
-function transfer(c: Ctx, target: number): string {
-  const { g } = c;
-  const home = g.stars[g.command]!;
-  const b = g.stars[target];
-  if (
-    !b ||
-    !b.known.hab ||
-    b.known.civ !== 0 ||
-    b.known.stagnant ||
-    b.id === home.id ||
-    g.queue.some((e) => e.kind === "transfer")
-  )
-    return ja.errors.cannotTransfer;
-  schedule(g, {
-    kind: "transfer",
-    at: messageAt(g, home.id, b.id),
-    from: home.id,
-    to: b.id,
-    key: "shuttle",
-    card: asCardInstanceId(0),
-    auto: false,
-    parent: home.site.civ,
-  });
-  log(g, b.name + "へ指令拠点の移転を送信。");
-  return "";
 }
 
 // ---------------------------------------------------------------------------
-// Event processing
+// Player commands
 // ---------------------------------------------------------------------------
 
-function arrival(c: Ctx, e: ScheduledEvent): void {
+function launch(c: Ctx, cardIds: readonly number[], target: number): void {
   const { g } = c;
-  const b = g.stars[e.to]!;
-  const p = b.site;
-  const name = catalog[e.key].name;
-  if (SURVEY_KEYS.includes(e.key) && p.survey) {
-    // A later, faster ship already surveyed this system: dock the records, no new rewards.
-    p.tech = union(p.tech, e.cargoTech);
-    c.ev.push({ kind: "mission_arrived", year: g.year, to: b.id, key: e.key, overtaken: true });
-    log(g, b.name + "に" + name + "が遅れて到着。先着した後発船の記録と照合して退役。", true);
-    retireTransit(c, e.card);
-    notice(c, b.id, e.key, { card: e.card, flight: e.seq });
-    return;
+  const cards = cardIds.map((id) => take(g.hand, id)!);
+  g.heldIds = g.heldIds.filter((h) => !cardIds.includes(h));
+  g.transit.push(...cards);
+  const star = g.stars[target]!;
+  const spec = computeExpeditionSpec(cards.map(defOf), g.research);
+  const d = solDistance(star);
+  const f = flight(d, spec.beta);
+  const match = evaluateMatch(spec, star);
+  const arrival = g.year + f.years;
+  const exp: Expedition = {
+    id: asEventSeq(nextSeq(g)),
+    from: asSystemId(0),
+    to: star.id,
+    cards: cards.map((x) => ({ id: x.id, key: x.key })),
+    stats: spec.stats,
+    flex: spec.flex,
+    hazardShield: spec.hazardShield,
+    beta: spec.beta,
+    properYears: f.proper,
+    departure: g.year,
+    arrival: asYear(arrival),
+    report: asYear(arrival + commDelay(d, g.research.comms)),
+    risky: match.status !== "ready",
+    arrived: false,
+    reported: false,
+    overtook: false,
+    overtaken: false,
+  };
+  g.expeditions.push(exp);
+  // Both times are fixed at departure: the report leaves the star on arrival at light speed.
+  schedule(g, { kind: "arrival", at: arrival, starId: star.id, expeditionId: exp.id });
+  schedule(g, { kind: "report", at: exp.report, starId: star.id, expeditionId: exp.id });
+  c.ev.push({
+    kind: "expedition_launched",
+    year: g.year,
+    expeditionId: exp.id,
+    to: star.id,
+    beta: spec.beta,
+    risky: exp.risky,
+  });
+  log(
+    g,
+    star.name +
+      "へ遠征船を発射（" +
+      cards.map((x) => catalog[x.key].name).join("・") +
+      "、" +
+      spec.beta.toFixed(2) +
+      "c、到着予定" +
+      Math.floor(arrival) +
+      "年）。",
+  );
+}
+
+function observe(c: Ctx, cardId: number, target: number): void {
+  const { g } = c;
+  const card = take(g.hand, cardId)!;
+  g.heldIds = g.heldIds.filter((h) => h !== cardId);
+  g.discard.push(card);
+  const star = g.stars[target]!;
+  const gain = scanGain(scanPower(defOf(card), g.research.comms));
+  const level = Math.min(2, star.scanLevel + gain) as 0 | 1 | 2;
+  const h = buildHypotheses(star.truth, level, g.rng, star.hypotheses);
+  g.rng = h.rng;
+  star.hypotheses = h.hypotheses;
+  star.scanLevel = level;
+  star.received = g.year;
+  c.ev.push({ kind: "star_observed", year: g.year, starId: star.id, scanLevel: level });
+  log(g, catalog[card.key].name + "で" + star.name + "を観測（精度" + level + "）。");
+}
+
+const XP_KEY = {
+  propulsion: "propulsionXp",
+  hull: "hullXp",
+  comms: "commsXp",
+} as const satisfies Record<ResearchTrack, keyof ResearchProgress>;
+
+const RESEARCH_NAMES: Readonly<Record<ResearchTrack, string>> = {
+  propulsion: "推進",
+  hull: "船体",
+  comms: "通信",
+};
+
+function research(c: Ctx, cardId: number, track: ResearchTrack): void {
+  const { g } = c;
+  const card = take(g.hand, cardId)!;
+  g.heldIds = g.heldIds.filter((h) => h !== cardId);
+  g.discard.push(card);
+  const r = g.research;
+  const xpKey = XP_KEY[track];
+  r[xpKey] += defOf(card).researchBonus;
+  while (r[track] < RESEARCH_MAX[track] && r[xpKey] >= researchThreshold(r[track])) {
+    r[xpKey] -= researchThreshold(r[track]);
+    r[track]++;
+    log(g, RESEARCH_NAMES[track] + "研究が段階" + r[track] + "に到達。");
   }
-  if (g.queue.some((x) => x.kind === "arrival" && x.to === e.to && x.seq < e.seq)) {
+  if (r[track] >= RESEARCH_MAX[track]) r[xpKey] = 0;
+  c.ev.push({ kind: "research_progressed", year: g.year, track, level: r[track] });
+}
+
+function hold(c: Ctx, cardId: number): void {
+  const { g } = c;
+  const card = g.hand.find((x) => x.id === cardId)!;
+  // At most one held card: holding another replaces it, holding it again releases it.
+  const held = !g.heldIds.includes(card.id);
+  g.heldIds = held ? [card.id] : [];
+  c.ev.push({ kind: "card_held", year: g.year, cardId: card.id, held });
+}
+
+function resolveOutcome(
+  c: Ctx,
+  outcomeId: number,
+  rewardIndex: number,
+  plantCardId?: number,
+): void {
+  const { g } = c;
+  const i = g.pendingOutcomes.findIndex((o) => o.id === outcomeId);
+  const o = g.pendingOutcomes.splice(i, 1)[0]!;
+  const exp = g.expeditions.find((e) => e.id === o.expeditionId);
+  const rewardKey = o.rewardOptions[rewardIndex]!;
+  g.discard.push(createCard(g, rewardKey));
+  let plantedKey: CardKey | undefined;
+  if (plantCardId !== undefined) {
+    const card = o.plantableCards.find((x) => x.id === plantCardId)!;
+    plantCardOnStar(c, o.starId, card);
+    plantedKey = card.key;
+  }
+  for (const card of exp?.cards ?? []) {
+    const back = take(g.transit, card.id);
+    if (back) g.discard.push(back);
+  }
+  c.ev.push(
+    plantedKey
+      ? { kind: "outcome_resolved", year: g.year, starId: o.starId, rewardKey, plantedKey }
+      : { kind: "outcome_resolved", year: g.year, starId: o.starId, rewardKey },
+  );
+  log(g, g.stars[o.starId]!.name + "の報告から「" + catalog[rewardKey].name + "」を受け取った。");
+}
+
+function ackGift(c: Ctx, giftId: number, accept: boolean): void {
+  const { g } = c;
+  const i = g.pendingGifts.findIndex((x) => x.id === giftId);
+  const gift = g.pendingGifts.splice(i, 1)[0]!;
+  const name = catalog[gift.cardKey].name;
+  const when =
+    "（" +
+    g.stars[gift.fromStar]!.name +
+    "、送信" +
+    Math.floor(gift.sentYear) +
+    "年・受信" +
+    Math.floor(gift.receivedYear) +
+    "年）";
+  if (accept) {
+    acceptGift(g, gift.cardKey);
+    log(g, "進化技術「" + name + "」をデッキに加えた" + when + "。");
+  } else log(g, "進化技術「" + name + "」の受け取りを見送った" + when + "。");
+}
+
+// ---------------------------------------------------------------------------
+// Scheduled events
+// ---------------------------------------------------------------------------
+
+/** True arrival at the star: overtaking, success roll and the light-speed report. */
+function arrive(c: Ctx, e: ScheduledEvent): void {
+  const { g } = c;
+  const exp = g.expeditions.find((x) => x.id === e.expeditionId);
+  if (!exp || exp.arrived) return;
+  exp.arrived = true;
+  const star = g.stars[exp.to]!;
+  // Overtaking (後発先着): a ship launched in a strictly earlier year is still in flight.
+  const overtaken = g.expeditions.filter(
+    (o) => o.to === exp.to && !o.arrived && o.departure < exp.departure,
+  );
+  if (overtaken.length) {
+    exp.overtook = true;
+    for (const o of overtaken) o.overtaken = true;
     g.overtakes++;
     c.ev.push({
       kind: "overtake_arrived",
       year: g.year,
-      to: b.id,
-      key: e.key,
-      beta: e.beta ?? asBeta(0),
+      expeditionId: exp.id,
+      starId: star.id,
+      beta: exp.beta,
     });
-    log(g, "後発先着: " + name + "が先行船を追い越して" + b.name + "に到着。", true);
+    log(g, "後発の遠征船が先行船を追い越して" + star.name + "に到着した。", true);
   }
-  c.ev.push({ kind: "mission_arrived", year: g.year, to: b.id, key: e.key, overtaken: false });
-  if (e.key === "colony") return settleColony(c, e);
-  if (e.key === "probe") return probeArrival(c, e);
-  p.survey = true;
-  p.tech = union(p.tech, e.cargoTech);
-  dock(g, e.card);
-  log(g, b.name + "に" + name + "が到着し調査を開始。", true);
-  notice(c, b.id, e.key, { card: e.card, flight: e.seq });
+  // An overtaken ship always finds the site already worked by the faster one and can only
+  // salvage, independent of what Earth later chose to plant from that ship's report.
+  let succeeded: boolean;
+  if (exp.overtaken) succeeded = false;
+  else if (star.civId !== null) succeeded = true;
+  else {
+    const m = matchAgainst(exp, star.truth.req, star.truth.hazardLevel);
+    succeeded = random(g) < m.chance;
+  }
+  exp.succeeded = succeeded;
+  c.ev.push({
+    kind: "expedition_arrived",
+    year: g.year,
+    expeditionId: exp.id,
+    starId: star.id,
+    succeeded,
+    overtook: exp.overtook,
+  });
+  log(g, star.name + "に遠征船が到着（" + (succeeded ? "成功" : "部分成果") + "）。", true);
 }
 
-function receiveTech(c: Ctx, e: ScheduledEvent): void {
+function pickDistinct(g: GameState, keys: readonly CardKey[], n: number): CardKey[] {
+  const pool = [...new Set(keys)];
+  shuffle(g, pool);
+  return pool.slice(0, n);
+}
+
+/** Earth receives the report: knowledge of the star and the reward/planting decision. */
+function receiveReport(c: Ctx, e: ScheduledEvent): void {
   const { g } = c;
-  const effect = effectOf(e.key);
-  if (effect.kind !== "unlock") return;
-  const p = g.stars[e.to]!.site;
-  if (!p.tech.includes(effect.techId)) {
-    p.tech.push(effect.techId);
-    c.ev.push({ kind: "tech_received", year: g.year, techId: effect.techId, atSystem: e.to });
-  }
-  notice(c, e.to, e.key);
+  const exp = g.expeditions.find((x) => x.id === e.expeditionId);
+  if (!exp || exp.reported || !exp.arrived) return;
+  exp.reported = true;
+  const star = g.stars[exp.to]!;
+  const truth = star.truth;
+  const revisit = star.civId !== null;
+  revealStar(star);
+  // The report is also how Earth may first learn that a replicator colony is already there.
+  if (revisit && !isKnownSettled(star)) {
+    star.status = "settled";
+    recordGrowth(g);
+  } else if (star.status === "unexplored") star.status = "surveyed";
+  star.received = g.year;
+  const success = exp.succeeded === true;
+  const info = phenomenonInfo[truth.phenomenon];
+  const rewardOptions = success
+    ? pickDistinct(g, truth.rewardPool, revisit ? REVISIT_REWARD_OPTIONS : SUCCESS_REWARD_OPTIONS)
+    : pickDistinct(
+        g,
+        [...SALVAGE_REWARDS, ...truth.rewardPool.filter((k) => catalog[k].mass <= 2)],
+        PARTIAL_REWARD_OPTIONS,
+      );
+  const plantableCards = success ? exp.cards.map((x) => ({ id: x.id, key: x.key })) : [];
+  const s = exp.stats;
+  const r = truth.req;
+  const summary =
+    star.name +
+    "：" +
+    (success ? (revisit ? "入植地への補給" : "探査成功") : "部分成果") +
+    "（工業" +
+    s.industry +
+    "・科学" +
+    s.science +
+    "・居住" +
+    s.habitat +
+    " / 要求 工業" +
+    r.industry +
+    "・科学" +
+    r.science +
+    "・居住" +
+    r.habitat +
+    "）";
+  g.pendingOutcomes.push({
+    id: asEventSeq(nextSeq(g)),
+    expeditionId: exp.id,
+    starId: star.id,
+    outcome: success ? "success" : "partial",
+    overtook: exp.overtook,
+    storyTitle: success ? info.successTitle : info.partialTitle,
+    storyBody: success ? info.successBody : info.partialBody,
+    summary,
+    rewardOptions,
+    plantableCards,
+    canPlant: success && plantableCards.length > 0,
+  });
+  c.ev.push({
+    kind: "report_received",
+    year: g.year,
+    outcomeId: g.pendingOutcomes.at(-1)!.id,
+    starId: star.id,
+    outcome: success ? "success" : "partial",
+  });
+  log(g, star.name + "からの報告を受信（" + (success ? "成功" : "部分成果") + "）。");
 }
 
-function receiveOrder(c: Ctx, e: ScheduledEvent): void {
-  const { g } = c;
-  const b = g.stars[e.to]!;
-  const p = b.site;
-  const effect = effectOf(e.key);
-  if (effect.kind === "install" && effect.facilityId === "habitat") return buildHabitat(c, e);
-  if (effect.kind === "setPolicy") {
-    if (effect.policyKind === "charter") applyCharter(c, b.id);
-    else applyDirective(c, b.id);
-    dock(g, e.card);
-    notice(c, b.id, e.key);
-    return;
-  }
-  if (!p.hab || p.civ !== e.parent) {
-    log(g, b.name + "は" + catalog[e.key].name + "の指令を実行できなかった。", true);
-    retireTransit(c, e.card);
-    notice(c, b.id, e.key);
-    return;
-  }
-  if (p.i < LOCAL_BUILD_COST || p.slots >= MAX_SLOTS) {
-    if (!g.waiting.includes(e)) g.waiting.push(e);
-    return;
-  }
-  p.i -= LOCAL_BUILD_COST;
-  install(c, b.id, e.key);
-  dock(g, e.card);
-}
-
-function receiveTransfer(c: Ctx, e: ScheduledEvent): void {
-  const { g } = c;
-  const b = g.stars[e.to]!;
-  if (b.site.civ !== 0 || !b.site.hab || b.site.stagnant) {
-    log(g, b.name + "への指令拠点移転は成立しなかった。", true);
-    return;
-  }
-  g.command = b.id;
-  b.known = structuredClone(b.site);
-  b.received = g.year;
-  fillMarket(g);
-  c.ev.push({ kind: "command_transferred", year: g.year, to: b.id });
-  log(g, "指令拠点が" + b.name + "へ移転。", true);
-}
-
-/** Whether the discovery story of a star was already reported through another star. */
-function storyTaken(g: GameState, star: Star): boolean {
-  return g.stars.some(
-    (s) => s.id !== 0 && s.id !== star.id && s.signal === star.signal && s.known.survey,
-  );
-}
-
-function receiveNotice(c: Ctx, e: ScheduledEvent): void {
-  const { g } = c;
-  const star = g.stars[e.from]!;
-  // Older reports from the same system still in flight are superseded by this one.
-  for (const q of g.queue)
-    if (q.kind === "notice" && q.from === e.from && q.seq < e.seq && q.data) delete q.data;
-  if (e.data && e.from !== g.command) {
-    const old = star.known;
-    const data = e.data;
-    if (!old.survey && data.survey && !storyTaken(g, star)) {
-      g.choices.push(star.id);
-      c.ev.push({
-        kind: "discovery_received",
-        year: g.year,
-        systemId: star.id,
-        storyIndex: star.signal,
-      });
-    }
-    star.known = data;
-    star.received = g.year;
-    if (!old.survey && data.survey) log(g, star.name + "から初の探査報告を受信。");
-    if (!old.hab && data.hab) log(g, star.name + "の居住拠点開設を確認。");
-    if (old.civ !== data.civ) log(g, star.name + "の独立を確認。");
-    if (!old.rep && data.rep) log(g, star.name + "の自律工場が稼働。");
-    if (!old.stagnant && data.stagnant) log(g, star.name + "の停滞を確認。");
-  }
-  for (const id of e.observedIds ?? []) g.stars[id]!.known.observed = true;
-  if (MISSION_KEYS.includes(e.key)) {
-    release(g, star.id);
-    g.flights = g.flights.filter((f) => !(f.to === star.id && f.report <= g.year));
-  }
-}
-
-function process(c: Ctx, e: ScheduledEvent): void {
+function handle(c: Ctx, e: ScheduledEvent): void {
   switch (e.kind) {
     case "arrival":
-      return arrival(c, e);
-    case "build":
-      replicatorStage(c, e);
-      return;
-    case "tech":
-      return receiveTech(c, e);
-    case "order":
-      return receiveOrder(c, e);
-    case "policy":
-      return receivePolicyOrder(c, e);
-    case "transfer":
-      return receiveTransfer(c, e);
-    case "notice":
-      return receiveNotice(c, e);
+      return arrive(c, e);
+    case "report":
+      return receiveReport(c, e);
+    case "evolution":
+      return receiveEvolution(c, e);
+    case "mega_step":
+      return advanceMegastructure(c, e);
+    case "auto_seed":
+      return landAutoSeed(c, e);
+    case "intel":
+      return receiveIntel(c, e);
   }
 }
 
-function syncCommand(g: GameState): void {
-  const home = g.stars[g.command]!;
-  home.known = structuredClone(home.site);
-  home.received = g.year;
+// ---------------------------------------------------------------------------
+// Time, victory and defeat
+// ---------------------------------------------------------------------------
+
+function hasPending(g: GameState): boolean {
+  return g.pendingOutcomes.length > 0 || g.pendingGifts.length > 0;
 }
 
-function draw(g: GameState): void {
-  while (g.hand.length < HAND_SIZE) {
-    if (!g.deck.length) {
-      if (!g.discard.length) break;
-      g.deck = g.discard.splice(0);
-      shuffle(g, g.deck);
-    }
-    g.hand.push(g.deck.pop()!);
-  }
-}
-
-/** Resolves one turn: events → production/upkeep → swarms → waiting orders → automation. */
-function tick(c: Ctx): void {
+function finish(c: Ctx, won: boolean): void {
   const { g } = c;
-  const end = g.year + stepYears(g.turn);
-  let guard = 0;
-  while (g.queue.length && g.queue[0]!.at <= end) {
-    if (++guard > MAX_EVENTS_PER_TURN) throw Error("イベント処理が上限を超えました");
-    const e = g.queue.shift()!;
+  g.done = true;
+  g.won = won;
+  g.victoryRoute = won ? checkVictory(g) : null;
+  c.ev.push({ kind: "game_ended", year: g.year, won, route: g.victoryRoute });
+  if (won && g.victoryRoute) {
+    const label = victoryRouteLabels[g.victoryRoute];
+    log(g, label.name + "の経路を達成：「" + label.title + "」");
+  } else log(g, ja.time.expired);
+}
+
+/**
+ * Ends the voyage once no received decision is left open: victory as soon as Earth knows
+ * a route is complete, defeat at the deadline once every event due by then is resolved.
+ */
+function settle(c: Ctx): void {
+  const { g } = c;
+  if (g.done || hasPending(g)) return;
+  if (checkVictory(g)) finish(c, true);
+  else if (g.year >= g.deadlineYear && !g.queue.some((e) => e.at <= g.deadlineYear))
+    finish(c, false);
+}
+
+function refreshHand(g: GameState): void {
+  const keep = g.hand.filter((x) => g.heldIds.includes(x.id));
+  g.discard.push(...g.hand.filter((x) => !g.heldIds.includes(x.id)));
+  g.hand = keep;
+  g.heldIds = [];
+  drawTo(g, HAND_SIZE);
+}
+
+/** Earth-forecastable stop of the next `advance` and whether it waits for a report. */
+interface AdvancePlan {
+  readonly target: number;
+  readonly awaitingReport: boolean;
+}
+
+function planAdvance(g: GameState): AdvancePlan {
+  // Only Earth's own schedule is forecastable: report and arrival years are fixed at launch.
+  const report = g.queue.find((e) => e.kind === "report" && e.at <= g.deadlineYear);
+  const arrival = g.queue.find((e) => e.kind === "arrival" && e.at <= g.deadlineYear);
+  let target = report ? report.at : arrival ? arrival.at : g.year + IDLE_ADVANCE_YEARS;
+  if (activeExpeditions(g).length < maxConcurrentExpeditions(g.research))
+    target = Math.min(target, g.year + IDLE_ADVANCE_YEARS);
+  target = Math.min(target, g.deadlineYear);
+  return { target, awaitingReport: report !== undefined && report.at <= target };
+}
+
+/**
+ * Year the next `advance` will stop at unless an unannounced transmission (evolved
+ * blueprint, news of a replicator landing or construction step) arrives first or Earth
+ * learns that a route is complete. Computed from Earth's own schedule only.
+ */
+export function plannedAdvanceYear(g: GameState): number {
+  return g.done ? g.year : planAdvance(g).target;
+}
+
+/**
+ * Event-driven time jump (DESIGN.md §3 「次の出来事や判断の時点へ進み」). The planned stop
+ * is the next report due before the deadline, else the next arrival, else IDLE_ADVANCE_YEARS
+ * ahead; an empty expedition slot is itself a decision point, so the jump never exceeds
+ * IDLE_ADVANCE_YEARS while one is free. Events resolve in (at, kindPriority, seq) order.
+ * The clock stops early when a received report or transmission needs a decision, when
+ * Earth learns a route is complete, or — unless a report is already awaited — when news
+ * of a local event arrives. Every event sharing the stopping timestamp is resolved before
+ * stopping, so simultaneous decisions are presented together. Clamped to the deadline;
+ * events after it are never pre-empted.
+ */
+function advance(c: Ctx): void {
+  const { g } = c;
+  const from = g.year;
+  const plan = planAdvance(g);
+  let processed = 0;
+  let stopAt: number | null = null;
+  while (g.queue.length) {
+    const e = g.queue[0]!;
+    if (e.at > (stopAt ?? plan.target)) break;
+    if (++processed > MAX_EVENTS_PER_ADVANCE) throw Error(ja.errors.eventLimit);
+    g.queue.shift();
     g.year = e.at;
-    process(c, e);
+    handle(c, e);
+    if (stopAt !== null) continue;
+    if (
+      checkVictory(g) ||
+      (DECISION_KINDS.includes(e.kind) && hasPending(g)) ||
+      (e.kind === "intel" && !plan.awaitingReport)
+    )
+      stopAt = e.at;
   }
-  g.year = asYear(end);
-  produce(c);
-  advanceSwarms(c);
-  for (const e of g.waiting.splice(0)) process(c, e);
-  automate(c);
-  syncCommand(g);
-  g.growth.push(g.stars.filter((s) => s.known.hab).length);
-  c.ev.push({ kind: "turn_ended", year: g.year, turn: g.turn });
-  const extinct = !g.stars.some((s) => s.site.hab && (s.site.i > 0 || s.site.industry > 0));
-  if (g.turn >= MAX_TURNS || extinct) {
-    g.done = true;
-    const won = !extinct && win(g);
-    log(
-      g,
-      won ? "地球を除く存続条件を達成。" : extinct ? "全拠点が失われた。" : "最終確認期間が終了。",
-      true,
-    );
-    c.ev.push({ kind: "game_ended", year: g.year, won });
-    return;
-  }
-  const prevEra = era(g.turn);
-  g.turn++;
-  if (era(g.turn) !== prevEra)
-    log(g, ["太陽系開拓", "恒星間航行", "星間文明"][era(g.turn)] + "の時代へ。");
-  g.buys = 0;
-  g.retiredThisTurn = false;
-  g.discard.push(...g.hand, ...g.played);
-  g.hand = [];
-  g.played = [];
-  draw(g);
-  rotateMarket(g);
-  fillMarket(g);
+  g.year = asYear(stopAt ?? Math.max(g.year, plan.target));
+  c.ev.push({ kind: "time_jumped", fromYear: from, toYear: g.year });
+  g.cycle++;
+  refreshHand(g);
+  g.featuredTargets = pickFeaturedTargets(g);
+  recordGrowth(g);
 }
 
-function apply(c: Ctx, cmd: Cmd): string {
+// ---------------------------------------------------------------------------
+// Reducer
+// ---------------------------------------------------------------------------
+
+function apply(c: Ctx, cmd: Cmd): void {
   switch (cmd.kind) {
-    case "end":
-      tick(c);
-      return "";
-    case "buy":
-      return buy(c, cmd.key);
-    case "play":
-      return play(c, cmd);
-    case "retire":
-      return retire(c, cmd.id);
-    case "choice":
-      return choose(c, cmd.n);
-    case "policy":
-      return policy(c, cmd);
-    case "command":
-      return transfer(c, cmd.target);
+    case "launch":
+      return launch(c, cmd.cardIds, cmd.target);
+    case "observe":
+      return observe(c, cmd.cardId, cmd.target);
+    case "research":
+      return research(c, cmd.cardId, cmd.track);
+    case "hold":
+      return hold(c, cmd.cardId);
+    case "advance":
+      return advance(c);
+    case "resolveOutcome":
+      return resolveOutcome(c, cmd.outcomeId, cmd.rewardIndex, cmd.plantCardId);
+    case "ackGift":
+      return ackGift(c, cmd.giftId, cmd.accept);
   }
 }
 
-/** Pure transition: the input state is never mutated. */
+/**
+ * Pure transition: validates the command, applies it to a deep copy and returns the next
+ * state with its domain events, or `{ ok: false, reason }` leaving the input untouched.
+ */
 export function reduceTransition(state: GameState, cmd: Cmd): Transition {
-  if (state.done) return { ok: false, reason: ja.errors.gameOver };
   const shape = cmdShapeReason(cmd, state.stars.length);
   if (shape) return { ok: false, reason: shape };
-  const g = structuredClone(state) as GameState;
-  const ev: DomainEvent[] = [];
-  let reason: string;
-  try {
-    reason = apply({ g, ev }, cmd);
-  } catch (err) {
-    return { ok: false, reason: (err as Error).message };
-  }
+  const reason = commandReason(state, cmd);
   if (reason) return { ok: false, reason };
-  syncCommand(g);
-  g.commands.push(cloneCmd(cmd));
-  return { ok: true, state: g, events: ev };
+  const g = structuredClone(state);
+  const c: Ctx = { g, ev: [] };
+  try {
+    apply(c, cmd);
+    settle(c);
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+  appendCommand(g, state, cmd);
+  return { ok: true, state: g, events: c.ev };
 }
 
-/** Convenience wrapper that throws the refusal reason. */
+/**
+ * Held card ids after replaying the hold-relevant effects of `commands` from the last
+ * hand refresh (`advance`): holds toggle or replace, spent cards leave the hand.
+ */
+function replayHeld(commands: readonly Cmd[]): number[] {
+  let start = commands.length;
+  while (start > 0 && commands[start - 1]!.kind !== "advance") start--;
+  let held: number[] = [];
+  for (const cmd of commands.slice(start)) {
+    if (cmd.kind === "hold") held = held.includes(cmd.cardId) ? [] : [cmd.cardId];
+    else if (cmd.kind === "launch") held = held.filter((h) => !cmd.cardIds.includes(h));
+    else if (cmd.kind === "observe" || cmd.kind === "research")
+      held = held.filter((h) => h !== cmd.cardId);
+  }
+  return held;
+}
+
+const sameIds = (a: readonly number[], b: readonly number[]) =>
+  a.length === b.length && a.every((x, i) => x === b[i]);
+
+/**
+ * Records an accepted command. Consecutive `hold` commands only change which single card
+ * is held, so a run of them is folded into at most one equivalent `hold` (none when the
+ * run cancels out). Replaying the compacted log reproduces the same state, and toggling
+ * the same card on and off can no longer grow the history without bound.
+ */
+function appendCommand(g: GameState, before: GameState, cmd: Cmd): void {
+  const prev = g.commands.at(-1);
+  if (cmd.kind === "hold" && prev?.kind === "hold") {
+    const base = replayHeld(g.commands.slice(0, -1));
+    // Only fold when the log faithfully explains the held card before this command.
+    if (sameIds(replayHeld(g.commands), before.heldIds)) {
+      g.commands.pop();
+      if (sameIds(base, g.heldIds)) return;
+      const id = g.heldIds[0] ?? base[0]!;
+      g.commands.push({ kind: "hold", cardId: id });
+      return;
+    }
+  }
+  g.commands.push(cloneCmd(cmd));
+}
+
+/** Throwing wrapper around `reduceTransition`. */
 export function reduce(state: GameState, cmd: Cmd): GameState {
   const t = reduceTransition(state, cmd);
   if (!t.ok) throw Error(t.reason);

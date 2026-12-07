@@ -10,33 +10,32 @@ import {
   Minimize2,
 } from "lucide-react";
 import type { GameState } from "../domain/types.ts";
-import { ja } from "../content/ja.ts";
 import type { createField } from "./Field.ts";
 import { pickStar, projectStars, renderStarField } from "./StarCanvas.ts";
 
 function LegendSymbol({
   kind,
 }: {
-  kind: "command" | "indep" | "outpost" | "survey" | "obs" | "unknown";
+  kind: "sol" | "evolved" | "settled" | "survey" | "obs" | "unknown";
 }) {
   return (
     <svg width="12" height="12" viewBox="-7 -7 14 14" aria-hidden="true">
-      {kind === "command" && (
+      {kind === "sol" && (
         <g stroke="#ffc77b" fill="none" strokeWidth="1.2">
           <path d="M-6 0h12M0 -6v12" />
           <circle r="4.2" strokeDasharray="1.5 1.5" />
         </g>
       )}
-      {kind === "indep" && (
+      {kind === "evolved" && (
+        <g stroke="#d6b2e8" fill="#d6b2e8" strokeWidth="1.1">
+          <polygon points="0,-5.5 4.8,-2.8 4.8,2.8 0,5.5 -4.8,2.8 -4.8,-2.8" fill="none" />
+          <circle r="1.8" />
+        </g>
+      )}
+      {kind === "settled" && (
         <g stroke="#87d2b7" fill="#87d2b7" strokeWidth="1.2">
           <polygon points="0,-5 4.3,-2.5 4.3,2.5 0,5 -4.3,2.5 -4.3,-2.5" fill="none" />
           <circle r="1.6" />
-        </g>
-      )}
-      {kind === "outpost" && (
-        <g stroke="#a6d4c2" fill="#a6d4c2" strokeWidth="1.2">
-          <rect x="-4" y="-4" width="8" height="8" fill="none" />
-          <circle r="1.4" />
         </g>
       )}
       {kind === "survey" && (
@@ -148,7 +147,7 @@ export function Galaxy({
     <section className={"map-panel panel " + (large ? "expanded" : "")}>
       <div className="panel-title">
         <span>
-          <Orbit size={16} /> {ja.status.mapTitle}
+          <Orbit size={16} /> 恒星地図
         </span>
         <em>STELLAR MAP</em>
         <button
@@ -253,30 +252,30 @@ export function Galaxy({
       </div>
       <div className="map-foot">
         <span>
-          <LegendSymbol kind="command" />
-          {ja.mapLegend.command}
+          <LegendSymbol kind="sol" />
+          太陽系（照準）
         </span>
         <span>
-          <LegendSymbol kind="indep" />
-          {ja.mapLegend.selfSustaining}
+          <LegendSymbol kind="evolved" />
+          進化文明（二重六角）
         </span>
         <span>
-          <LegendSymbol kind="outpost" />
-          {ja.mapLegend.outpost}
+          <LegendSymbol kind="settled" />
+          自立（六角）
         </span>
         <span>
           <LegendSymbol kind="survey" />
-          {ja.mapLegend.surveyed}
+          探査済（菱形）
         </span>
         <span>
           <LegendSymbol kind="obs" />
-          {ja.mapLegend.observed}
+          観測済（破線輪）
         </span>
         <span>
           <LegendSymbol kind="unknown" />
-          {ja.mapLegend.unknown}
+          未探査（点）
         </span>
-        <small>{ja.mapLegend.hint}</small>
+        <small>ドラッグで回転 · Shift で移動</small>
       </div>
     </section>
   );

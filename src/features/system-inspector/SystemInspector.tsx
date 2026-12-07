@@ -1,13 +1,11 @@
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { ChevronRight, Target } from "lucide-react";
-import { policyLabels } from "../../content/catalog.ts";
 import { ja } from "../../content/ja.ts";
-import { POLICY_MODES, policyReason, type GameState, type PolicyMode } from "../../domain/game.ts";
 import type { StarView } from "../../application/selectors.ts";
 import { PanelTitle, StarPlate } from "../shared/Chrome.tsx";
 
-const two = (n: number) => String(n).padStart(2, "0");
 const formatYear = (n: number) => Math.round(n).toLocaleString("en-US");
+const formatRange = (min: number, max: number) => (min === max ? String(min) : `${min}–${max}`);
 
 export function SystemInspector({
   view,
@@ -18,7 +16,6 @@ export function SystemInspector({
   open: boolean;
   onOpenDetail: () => void;
 }) {
-  const { star, site } = view;
   return (
     <aside className={"rightcol panel " + (open ? "mobile-open" : "")}>
       <PanelTitle icon={<Target size={15} />} code="INSPECTOR">
@@ -26,34 +23,61 @@ export function SystemInspector({
       </PanelTitle>
       <div className="inspect">
         <div className="syscode">
-          <span>SYS / {String(star.id).padStart(3, "0")}</span>
-          <span className={"badge" + (site.stagnant ? " warn" : "")}>
-            {view.isCommand ? ja.status.commandPost : view.stage}
-          </span>
+          <span>SYS / {String(view.id).padStart(3, "0")}</span>
+          <span className="badge">{view.isSol ? ja.status.commandPost : view.statusLabel}</span>
         </div>
-        <h2>{star.name}</h2>
-        <em>{star.en.toUpperCase()} SYSTEM</em>
-        <StarPlate home={star.id === 0} type={view.characterized ? star.type : "?"} />
-        <div className="stat">
-          <span>{ja.status.spectral}</span>
-          <b>{view.characterized ? `${star.type} 型` : ja.status.unobserved}</b>
-        </div>
+        <h2>{view.name}</h2>
+        <em>{view.en.toUpperCase()} SYSTEM</em>
+        <StarPlate home={view.isSol} type={view.type} />
         <div className="stat">
           <span>{ja.status.distanceFromCommand}</span>
           <b>{view.distance.toFixed(2)} ly</b>
         </div>
         <div className="stat">
-          <span>{ja.status.stage}</span>
-          <b>{view.stage}</b>
+          <span>最終受信</span>
+          <b>{formatYear(view.lastReceived)} CE</b>
         </div>
-        {site.hab && (
-          <div className="stat">
-            <span>方針</span>
-            <b>
-              {site.policies.length
-                ? site.policies.map((m) => policyLabels[m].name).join("・")
-                : "未設定"}
-            </b>
+        {!view.isSol && (
+          <>
+            <div className="stat">
+              <span>観測精度</span>
+              <b>
+                Lv {view.scanLevel} / 2 (
+                {view.reqConfirmed ? ja.builder.confirmed : ja.builder.estimated})
+              </b>
+            </div>
+            <div className="stat">
+              <span>{ja.builder.required}</span>
+              <b>
+                {view.reqRange
+                  ? `工${formatRange(view.reqRange.min.industry, view.reqRange.max.industry)} 科${formatRange(view.reqRange.min.science, view.reqRange.max.science)} 居${formatRange(view.reqRange.min.habitat, view.reqRange.max.habitat)}`
+                  : `工${view.estimatedReq.industry} 科${view.estimatedReq.science} 居${view.estimatedReq.habitat}`}
+              </b>
+            </div>
+            {view.autoSeeded && (
+              <div className="stat">
+                <span>開拓由来</span>
+                <b>自己複製網による自律開拓</b>
+              </div>
+            )}
+            <div className="hyp-list">
+              {view.hypotheses.map((h) => (
+                <div className="hyp-row" key={h.phenomenon}>
+                  <span>{h.label}</span>
+                  <b>{h.probability}%</b>
+                  <div className="track">
+                    <i style={{ width: `${h.probability}%` }} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+        {view.tags.length > 0 && (
+          <div className="card-tags">
+            {view.tags.map((t) => (
+              <span key={t.tag}>{t.label}</span>
+            ))}
           </div>
         )}
         <button className="full-button" onClick={onOpenDetail}>
@@ -64,152 +88,84 @@ export function SystemInspector({
   );
 }
 
-export function SystemDetailView({
-  g,
-  view,
-  picker,
-  onTransferCommand,
-  onSetPolicies,
-}: {
-  g: GameState;
-  view: StarView;
-  picker: ReactNode;
-  onTransferCommand: (target: number) => void;
-  onSetPolicies: (target: number, policies: readonly PolicyMode[]) => void;
-}) {
-  const { star, site } = view;
-  const [draft, setDraft] = useState<PolicyMode[]>(() => [...site.policies]);
-
-  useEffect(() => {
-    setDraft([...site.policies]);
-  }, [star.id, site.policies]);
-
-  const togglePolicy = (mode: PolicyMode) => {
-    setDraft((prev) => {
-      if (prev.includes(mode)) return prev.filter((m) => m !== mode);
-      if (prev.length >= site.policyCapacity) return [...prev.slice(1), mode];
-      return [...prev, mode];
-    });
-  };
-
-  const pReason = policyReason(g, star.id, draft);
-  const unchanged =
-    draft.length === site.policies.length && draft.every((m, i) => m === site.policies[i]);
-
+export function SystemDetailView({ view, picker }: { view: StarView; picker: ReactNode }) {
   return (
     <>
       {picker}
       <h3>
-        {star.name} · {view.stage}
-        {site.stagnant && <span className="badge warn"> {ja.status.stagnant}</span>}
+        {view.name} · {view.statusLabel}
       </h3>
       <p>
-        最終受信 {formatYear(view.received)} CE ／ 現地予算 {site.i} I · {site.s} S
-        {!view.isCommand && ` ／ 片道通信 ${view.messageYears.toFixed(2)} 年`}
+        スペクトル {view.type} 型 ／ 距離 {view.distance.toFixed(2)} ly ／ 片道通信{" "}
+        {view.commDelay.toFixed(2)} 年 ／ 基礎航行 {view.baseTravelYears.toFixed(1)} 年
       </p>
-      <p>
-        資源量 {view.characterized ? star.rich : "未知"} ／ 居住適性{" "}
-        {view.characterized ? (star.habitable ? "適" : "人工居住区が必要") : "未知"}
-      </p>
-      <p>
-        現地生産 {site.industry} I · {site.research} S ／ 建設枠 {site.slots} / 8
-      </p>
-      <p>
-        施設{"　"}
-        {[
-          site.factory && "軌道工場",
-          site.yard && "自動造船所",
-          site.hab && (site.artificialHab ? "オニール居住区" : "居住設備"),
-          site.archive && "知識庫",
-          site.rep && "複製網",
-          !site.rep && site.repStage > 0 && `複製展開 ${site.repStage}/3`,
-        ]
-          .filter(Boolean)
-          .join("・") || "なし"}
-      </p>
-      <p>
-        恒星捕集率 {Math.round(site.swarm * 100)}% ／ 系統 {two(site.civ)}
-      </p>
-
-      {site.hab && (
+      {!view.isSol && (
+        <>
+          <p>
+            観測精度 Lv {view.scanLevel} / 2 ／ {ja.builder.required}（
+            {view.reqConfirmed ? ja.builder.confirmed : ja.builder.estimated}）: 工業{" "}
+            {view.estimatedReq.industry} · 科学 {view.estimatedReq.science} · 居住{" "}
+            {view.estimatedReq.habitat}
+          </p>
+          <p>
+            危険度:{" "}
+            {view.hazard
+              ? `${view.hazard.label} (Lv ${view.hazard.level}) — ${view.hazard.desc}`
+              : view.estimatedHazardLevel > 0
+                ? `推定危険度 Lv ${view.estimatedHazardLevel}（追加観測で特定可能）`
+                : "特段の危険兆候なし"}
+          </p>
+          <div className="policy-box">
+            <strong>{ja.builder.hypotheses}</strong>
+            {view.hypotheses.map((h) => (
+              <div className="hyp-row" key={h.phenomenon}>
+                <span>{h.label}</span>
+                <b>{h.probability}%</b>
+                <div className="track">
+                  <i style={{ width: `${h.probability}%` }} />
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+      {view.civilization && (
         <div className="policy-box">
           <strong>
-            拠点方針（枠 {draft.length} / {site.policyCapacity}）
+            独立文明: {view.civilization.archetypeName}（{formatYear(view.civilization.foundedYear)}{" "}
+            CE 設立）
           </strong>
-          {site.civ !== 0 ? (
-            <p>独立系統のため自律方針で運用中（直接変更不可）。</p>
-          ) : (
-            <>
-              <div className="policy-chips">
-                {POLICY_MODES.map((mode) => {
-                  const active = draft.includes(mode);
-                  return (
-                    <button
-                      key={mode}
-                      type="button"
-                      className={"chip" + (active ? " active" : "")}
-                      title={policyLabels[mode].desc}
-                      onClick={() => togglePolicy(mode)}
-                    >
-                      {policyLabels[mode].name}
-                    </button>
-                  );
-                })}
-              </div>
-              <p className="policy-help">
-                {draft.length
-                  ? draft
-                      .map((m) => `${policyLabels[m].name}: ${policyLabels[m].desc}`)
-                      .join(" ／ ")
-                  : "方針を選択すると自動造船所・現地予算の配分が変わります。"}
-              </p>
-              <button
-                type="button"
-                disabled={unchanged || !!pReason}
-                title={pReason || undefined}
-                onClick={() => onSetPolicies(star.id, draft)}
-              >
-                {ja.actions.applyPolicies}
-                {!view.isCommand && `（${view.messageYears.toFixed(1)} 年後に到着）`}
-              </button>
-            </>
-          )}
+          <p>{view.civilization.archetypeDesc}</p>
+          <p>
+            種カード: {view.civilization.seedCardName} ／ 進化送信 {view.civilization.evolvedSent}{" "}
+            回 ／ 自律拡大 {view.civilization.autonomyCount} 星系
+          </p>
         </div>
       )}
-
-      {view.orders.length > 0 && (
+      <p>
+        現地に永久配置された装備:{" "}
+        {view.plantedCards.length ? view.plantedCards.map((c) => c.name).join("・") : "なし"}
+      </p>
+      <p>蓄積タグ: {view.tags.length ? view.tags.map((t) => t.label).join("・") : "なし"}</p>
+      {view.megastructures.length > 0 && (
         <p>
-          進行中の指令:{" "}
-          {view.orders
-            .map((o) => `${o.name} (${o.waiting ? "現地予算待ち" : `${formatYear(o.at)} CE`})`)
-            .join("、")}
+          巨大構造物:{" "}
+          {view.megastructures
+            .map((m) => `${m.name} (${Math.round(m.progress * 100)}%)`)
+            .join("・")}
         </p>
       )}
-
-      {!view.isCommand && view.propulsion.some((x) => x.beta !== null) && (
-        <div className="propulsion-list">
-          <strong>到達予測（指令拠点の推進技術）</strong>
-          {view.propulsion
-            .filter((x) => x.beta !== null)
-            .map((x) => (
-              <p key={x.hull}>
-                {x.hullName}: {x.beta} c · 到着 {formatYear(x.arrival!)} CE · 船内{" "}
-                {x.properYears!.toFixed(1)} 年
-              </p>
-            ))}
+      {view.expeditions.length > 0 && (
+        <div className="policy-box">
+          <strong>進行中の遠征</strong>
+          {view.expeditions.map((e) => (
+            <p key={e.id}>
+              {e.cards.map((c) => c.name).join("＋")} · {e.beta.toFixed(2)} c · 到着{" "}
+              {formatYear(e.arrival)} CE ／ 報告 {formatYear(e.report)} CE
+            </p>
+          ))}
         </div>
       )}
-
-      <button
-        disabled={view.isCommand || !site.hab || site.civ !== 0}
-        onClick={() => onTransferCommand(star.id)}
-      >
-        {ja.actions.transferCommand}
-      </button>
-      <p>
-        地球外の居住設備の維持費は毎ターン 1
-        I。維持費不足の拠点は停滞し、自立星系に含まれません。移民団による補給または現地工業で回復できます。
-      </p>
       <p>巡航計算は加減速・重力・燃料質量を省略。通信は光速以下で伝播します。</p>
     </>
   );

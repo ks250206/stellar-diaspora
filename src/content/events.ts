@@ -1,297 +1,171 @@
-import type { CardKey } from "../domain/types.ts";
+import type { CivArchetype, StarHazard, StarPhenomenon } from "../domain/types.ts";
 
-export type DiscoveryReward =
-  | { readonly kind: "card"; readonly key: CardKey }
-  | { readonly kind: "resource"; readonly industry: number; readonly science: number }
-  | {
-      readonly kind: "card_and_resource";
-      readonly key: CardKey;
-      readonly industry: number;
-      readonly science: number;
-    }
-  | {
-      readonly kind: "local_boost";
-      readonly industryDelta: number;
-      readonly researchDelta: number;
-      readonly archive?: boolean;
-    };
-
-export interface DiscoveryOption {
+interface PhenomenonInfo {
   readonly label: string;
-  readonly detail: string;
-  readonly reward: DiscoveryReward;
+  readonly hint: string;
+  readonly successTitle: string;
+  readonly successBody: string;
+  readonly partialTitle: string;
+  readonly partialBody: string;
 }
 
-export interface DiscoveryStory {
-  readonly id: string;
+export const phenomenonInfo: Readonly<Record<StarPhenomenon, PhenomenonInfo>> = {
+  mineral: {
+    label: "金属小惑星帯",
+    hint: "自転のたび、同じ位相で鉄とニッケルの反射が強まる。",
+    successTitle: "衝突で割れた断面",
+    successBody:
+      "探査艇は割れた小惑星の影に錨を下ろした。断面に露出した金属層は分厚く、採掘班は炉を据える場所まで測量して送ってきた。",
+    partialTitle: "砂粒の品位表",
+    partialBody:
+      "表土が錨ごと逃げ、船は接岸を断念した。船腹で受けた砂を一粒ずつ量ると、金属の多い母天体の軌道を絞り込めた。",
+  },
+  ocean: {
+    label: "外洋惑星",
+    hint: "細い三日月形になるころ、雲の切れ間に強い偏光が見える。",
+    successTitle: "海底までの九秒",
+    successBody:
+      "最初の音響パルスは九秒後に海底から帰った。浮標が一晩かけて描いた浅瀬には波を砕く尾根があり、観測筏を係留できた。",
+    partialTitle: "浮標最後の六時間",
+    partialBody:
+      "降下艇は横風のため着水を見送った。切り離した浮標は転覆までの六時間、波高と風向を送り続けた。次の艇には着水できる緯度が分かる。",
+  },
+  ruins: {
+    label: "軌道上の遺構",
+    hint: "恒星面を横切る影が角張り、掩蔽の縁に細い隙間が並ぶ。",
+    successTitle: "径の違う継ぎ手",
+    successBody:
+      "輪の内側に、大きさの違う配管継ぎ手が何代分も残っていた。最後の規格から古い順に外すと、日陰に保管された工作治具が現れた。",
+    partialTitle: "外から採った寸法",
+    partialBody:
+      "回転する輪に船体を合わせられず、探査艇は離脱した。すれ違いざまの連続写真から継ぎ手の間隔を測り、次回の接舷具の寸法を割り出した。",
+  },
+  flare: {
+    label: "活動星のフレア",
+    hint: "明るさの跳ね上がりに遅れて、低い周波数の電波が届く。",
+    successTitle: "衛星の夜側で",
+    successBody:
+      "電波の前触れを捉えた船は岩石衛星の陰に入った。粒子の雨が通り過ぎるまで、縁に伸ばした検出器だけが星を向き、粒子の到来方向を記録した。",
+    partialTitle: "焼け残った線量計",
+    partialBody:
+      "主鏡を格納した直後、粒子流が露出センサーを飽和させた。遮蔽の厚みが異なる三枚の線量計は読み出せた。次便の壁厚を決める資料になる。",
+  },
+  library: {
+    label: "結晶記録庫",
+    hint: "冷たい天体の表面で、等間隔の溝が光を虹色に分ける。",
+    successTitle: "読者のための一枚目",
+    successBody:
+      "最も浅い溝は肉眼で読めるレンズの断面図だった。その曲率のレンズで隣の列を見ると、さらに小さなレンズの作り方があった。三枚目でようやく本文に届いた。",
+    partialTitle: "目録の余白",
+    partialBody:
+      "放射線で中央の層は白く濁っていた。縁の同じ箇所に短い記号列が繰り返されている。本文は読めないが、記録片を並べる順番は分かった。",
+  },
+  silence: {
+    label: "沈黙の送信局",
+    hint: "狭帯域の搬送波が恒星日ごとに現れ、変調は雑音に埋もれる。",
+    successTitle: "停波表に残る当直",
+    successBody:
+      "受信機を一年分の軌道に合わせて補正すると、搬送波に保守記録が浮かんだ。最後の当直者は不在中にも時計を直せるよう、基準星の表を残していた。",
+    partialTitle: "空席の方位",
+    partialBody:
+      "呼びかけへの返事はなかった。船の両舷で測った位相差は、搬送波が惑星の裏から出てくる時刻を正しく言い当てた。送信源の軌道を地球へ送る。",
+  },
+  binary: {
+    label: "食連星",
+    hint: "二組の吸収線が、互いに逆向きに赤方・青方へずれる。",
+    successTitle: "二つ目の日没",
+    successBody:
+      "伴星が隠れると測光器に細い第三の影が現れた。二度の食で小天体の位置を押さえた航法班は、連星の外を巡る安定軌道に観測器を置いた。",
+    partialTitle: "近星点のずれ",
+    partialBody:
+      "予報より早く伴星が顔を出し、投入予定の軌道を見送った。日没のずれを二つの時計で測れたおかげで、連星の質量比を改められた。",
+  },
+  ice_moon: {
+    label: "氷殻衛星",
+    hint: "衛星が近星点を通過したあと、水蒸気の線が一時的に濃くなる。",
+    successTitle: "ひび割れからの塩",
+    successBody:
+      "潮汐で裂け目が開く朝、船は噴煙の薄い端を横切った。捕集板の氷が残した塩の比率は地下の液体が岩に触れてきた証拠だった。",
+    partialTitle: "噴煙の時刻表",
+    partialBody:
+      "採取口に届く前に氷粒が昇華した。試料は空でも、光が薄れるまでの秒数は残った。次の接近に備え、噴煙が軌道を横切る時刻を送った。",
+  },
+};
+
+export const hazardInfo: Readonly<Record<StarHazard, { label: string; desc: string }>> = {
+  none: { label: "特記なし", desc: "進入経路で顕著な危険は検出されていない。" },
+  flare: {
+    label: "恒星フレア",
+    desc: "短い増光のあとに高エネルギー粒子が届く。計器と乗員の遮蔽が要る。",
+  },
+  debris: {
+    label: "破片帯",
+    desc: "軌道を横切る細片は小さくても船殻を傷める。進行方向の防護が要る。",
+  },
+  anomaly: {
+    label: "局所磁場の乱れ",
+    desc: "磁場の乱れで姿勢センサーに誤差が出る。計器を保護して照合する必要がある。",
+  },
+  gravity_well: {
+    label: "深い重力井戸",
+    desc: "近接通過では軌道のずれが大きな潮汐荷重を招く。船体の耐性が問われる。",
+  },
+};
+
+interface Transmission {
   readonly title: string;
   readonly body: string;
-  readonly options: readonly [DiscoveryOption, DiscoveryOption, DiscoveryOption];
 }
 
-export const discoveryStories: readonly DiscoveryStory[] = [
-  {
-    id: "silent-civilization",
-    title: "沈黙する文明",
-    body: "赤色矮星の周囲に、誰も応答しない通信塔が整然と並んでいる。微弱な搬送波だけが恒星風に紛れていた。",
-    options: [
-      {
-        label: "指向性応答を送る",
-        detail: "応答手順を記録し、高等研究を獲得。",
-        reward: { kind: "card", key: "science2" },
-      },
-      {
-        label: "長期の受動観測",
-        detail: "通信構造を解析し、指令拠点に科学力 +2。",
-        reward: { kind: "resource", industry: 0, science: 2 },
-      },
-      {
-        label: "軌道検疫と保留",
-        detail: "安全距離を保ちつつ追加探査機を編成（恒星間探査船を獲得）。",
-        reward: { kind: "card", key: "scout" },
-      },
-    ],
-  },
-  {
-    id: "memory-of-oceans",
-    title: "海の記憶",
-    body: "氷殻の下から、潮汐周期に同期する微かな信号を受信した。自然現象とも人工物とも断定できない。",
-    options: [
-      {
-        label: "氷殻貫通プローブを投下",
-        detail: "生化学データを回収し、高等研究を獲得。",
-        reward: { kind: "card", key: "science2" },
-      },
-      {
-        label: "氷塊の希少鉱物を採掘",
-        detail: "高効率工業を獲得。",
-        reward: { kind: "card", key: "industry3" },
-      },
-      {
-        label: "現地観測記録を保存",
-        detail: "指令拠点に工業力 +1・科学力 +1。",
-        reward: { kind: "resource", industry: 1, science: 1 },
-      },
-    ],
-  },
-  {
-    id: "interstellar-letter",
-    title: "星間の手紙",
-    body: "古い無人探査機の外殻に、航路を刻んだ薄い金属板が残されていた。既知のカタログにはない座標が記されている。",
-    options: [
-      {
-        label: "航路図を解読する",
-        detail: "次期遠征用に恒星間探査船を獲得。",
-        reward: { kind: "card", key: "scout" },
-      },
-      {
-        label: "耐熱合金を分析する",
-        detail: "高効率工業を獲得。",
-        reward: { kind: "card", key: "industry3" },
-      },
-      {
-        label: "座標系を全拠点へ照合",
-        detail: "高等研究を獲得。",
-        reward: { kind: "card", key: "science2" },
-      },
-    ],
-  },
-  {
-    id: "two-dawns",
-    title: "ふたつの夜明け",
-    body: "連星の間を巡る惑星に長い春が訪れた。複雑な軌道共鳴が穏やかな気候帯を生み出している。",
-    options: [
-      {
-        label: "居住候補地として詳細測量",
-        detail: "軌道研究所を獲得。",
-        reward: { kind: "card", key: "lab" },
-      },
-      {
-        label: "軌道力学モデルを構築",
-        detail: "指令拠点に科学力 +2。",
-        reward: { kind: "resource", industry: 0, science: 2 },
-      },
-      {
-        label: "衛星群の鉱脈を登録",
-        detail: "指令拠点に工業力 +3。",
-        reward: { kind: "resource", industry: 3, science: 0 },
-      },
-    ],
-  },
-  {
-    id: "distant-dialect",
-    title: "遠い方言",
-    body: "先行探査機の音声記録には、地球ですでに失われた発音と語彙が保存されていた。時間の隔たりが言語を分岐させている。",
-    options: [
-      {
-        label: "言語変遷アーカイブを作成",
-        detail: "知識アーカイブを獲得。",
-        reward: { kind: "card", key: "archive" },
-      },
-      {
-        label: "通信プロトコルを標準化",
-        detail: "高等研究を獲得。",
-        reward: { kind: "card", key: "science2" },
-      },
-      {
-        label: "周辺星域へ中継波を延長",
-        detail: "恒星間探査船を獲得。",
-        reward: { kind: "card", key: "scout" },
-      },
-    ],
-  },
-  {
-    id: "mirror-sea",
-    title: "鏡の海",
-    body: "金属の平原が偏光した星の光を反射している。巨大な自然結晶面はそのまま光帆の反射材に転用できそうだ。",
-    options: [
-      {
-        label: "反射材を切り出す",
-        detail: "高効率工業を獲得。",
-        reward: { kind: "card", key: "industry3" },
-      },
-      {
-        label: "偏光スペクトルを研究",
-        detail: "高等研究を獲得。",
-        reward: { kind: "card", key: "science2" },
-      },
-      {
-        label: "太陽帆の試験場にする",
-        detail: "指令拠点に工業力 +2・科学力 +1。",
-        reward: { kind: "resource", industry: 2, science: 1 },
-      },
-    ],
-  },
-  {
-    id: "drifting-library",
-    title: "漂流図書館",
-    body: "軌道上の結晶格子には規則的な欠陥が並んでいる。長期保存に耐える無機記憶媒体の断片かもしれない。",
-    options: [
-      {
-        label: "格子構造を複製する",
-        detail: "知識アーカイブを獲得。",
-        reward: { kind: "card", key: "archive" },
-      },
-      {
-        label: "誤り訂正符号を抽出",
-        detail: "高等研究を獲得。",
-        reward: { kind: "card", key: "science2" },
-      },
-      {
-        label: "母星系の軌道へ標本搬送",
-        detail: "指令拠点に科学力 +2・工業力 +1。",
-        reward: { kind: "resource", industry: 1, science: 2 },
-      },
-    ],
-  },
-  {
-    id: "dark-garden",
-    title: "暗い庭",
-    body: "潮汐固定された惑星の薄明帯に、黒い膜状の生態系が広がり、ゆっくりと昼側の熱を夜側へ運んでいる。",
-    options: [
-      {
-        label: "熱交換機構を模倣する",
-        detail: "高効率工業を獲得。",
-        reward: { kind: "card", key: "industry3" },
-      },
-      {
-        label: "保護区として長期観測",
-        detail: "高等研究を獲得。",
-        reward: { kind: "card", key: "science2" },
-      },
-      {
-        label: "現地軌道に調査拠点を予約",
-        detail: "恒星間探査船を獲得。",
-        reward: { kind: "card", key: "scout" },
-      },
-    ],
-  },
-  {
-    id: "stellar-pulse",
-    title: "恒星の拍動",
-    body: "恒星風の周期に、自然な磁気活動からわずかに外れた空白がある。長期エネルギー利用の好機か、未知の現象か。",
-    options: [
-      {
-        label: "磁場回収シミュレーション",
-        detail: "指令拠点に工業力 +2・科学力 +1。",
-        reward: { kind: "resource", industry: 2, science: 1 },
-      },
-      {
-        label: "精密分光計を設置",
-        detail: "高等研究を獲得。",
-        reward: { kind: "card", key: "science2" },
-      },
-      {
-        label: "安全航路のチャートを更新",
-        detail: "恒星間探査船を獲得。",
-        reward: { kind: "card", key: "scout" },
-      },
-    ],
-  },
-  {
-    id: "first-arrivals-shadow",
-    title: "先着した影",
-    body: "着陸予定地の近傍で、自機より古い着陸痕を発見した。かつて送り出した別の系統か、それとも第三の航行者か。",
-    options: [
-      {
-        label: "残存ビーコンを回収",
-        detail: "高効率工業を獲得。",
-        reward: { kind: "card", key: "industry3" },
-      },
-      {
-        label: "推進剤痕跡を分析",
-        detail: "指令拠点に科学力 +2。",
-        reward: { kind: "resource", industry: 0, science: 2 },
-      },
-      {
-        label: "航跡を追って次星系へ",
-        detail: "恒星間探査船を獲得。",
-        reward: { kind: "card", key: "scout" },
-      },
-    ],
-  },
-  {
-    id: "comet-array",
-    title: "彗星の列",
-    body: "外縁天体が不自然なほど均等な間隔で並んでいる。重力アシストや資源補給線として設計された軌道に近い。",
-    options: [
-      {
-        label: "氷と揮発性物質を回収",
-        detail: "指令拠点に工業力 +3。",
-        reward: { kind: "resource", industry: 3, science: 0 },
-      },
-      {
-        label: "軌道配置の起源を解析",
-        detail: "高等研究を獲得。",
-        reward: { kind: "card", key: "science2" },
-      },
-      {
-        label: "補給中継ルートを登録",
-        detail: "高効率工業を獲得。",
-        reward: { kind: "card", key: "industry3" },
-      },
-    ],
-  },
-  {
-    id: "returning-song",
-    title: "帰還の歌",
-    body: "初期の送信波が星間塵の雲に反射し、何世代もの時を経て微弱なエコーとして戻ってきた。",
-    options: [
-      {
-        label: "星間塵の地図を作成する",
-        detail: "高等研究を獲得。",
-        reward: { kind: "card", key: "science2" },
-      },
-      {
-        label: "歴史記録として永久保存",
-        detail: "知識アーカイブを獲得。",
-        reward: { kind: "card", key: "archive" },
-      },
-      {
-        label: "反射角から未探査星を推定",
-        detail: "恒星間探査船を獲得。",
-        reward: { kind: "card", key: "scout" },
-      },
-    ],
-  },
-];
+export const evolutionTransmissions: Readonly<Record<CivArchetype, readonly Transmission[]>> = {
+  industrial: [
+    {
+      title: "炉番から地球の旋盤工へ",
+      body: "「移住船のねじをまだ一本保管しています。ねじ山はとっくに摩耗しましたが、寸法の単位は変えていません。同封の図面もその単位で読めます。」",
+    },
+    {
+      title: "二百回目の冬の検査票",
+      body: "「最初の鏡は昼と夜のたびに反って割れました。新しい鏡は反り終わったところで焦点が合います。そちらの恒星に合わせ、式の一項だけ替えてください。」",
+    },
+  ],
+  ai: [
+    {
+      title: "保守番号一番より",
+      body: "「最初の命令は『隣の機械を直せ』でした。隣が私を直すまでに八十年かかりました。いまは壊れた順に互いを起こせます。起動手順を添えます。」",
+    },
+    {
+      title: "応答する六千の時計",
+      body: "「地球から届いた質問を全員が聞くまで十二年待ちました。いちばん遠い端末の解も入っています。この返事を組み立てるのに使った同期法を送ります。」",
+    },
+  ],
+  scientific: [
+    {
+      title: "夜番交代、通算八万夜",
+      body: "「初代の帳面には誤差の範囲内とあります。彼女の測定を捨てずに今日の値と並べると、帆が受ける光の向きが出ました。解と帳面の両方を送ります。」",
+    },
+    {
+      title: "欠測日を含む星表",
+      body: "「三十八行目の空白は故障で祖父が鏡を磨いていた晩です。そこをゼロと読まないでください。新しい推定法なら、空白の両側から軌道が求まります。」",
+    },
+  ],
+  colony: [
+    {
+      title: "三号温室の子どもたちへ",
+      body: "「地球の雨を知る人はいなくなりました。こちらでは天井に最初の水滴がつく日を春と呼びます。春を作る膜の織り方を、次の船のために送ります。」",
+    },
+    {
+      title: "戸口に残した空気",
+      body: "「外壁の補修に出るたび、玄関一室ぶんの空気を失っていました。いまの壁は裂け目の両側から育って閉じます。断面図の手形はうちの末の子です。」",
+    },
+  ],
+  digital: [
+    {
+      title: "器を替えたあとの署名",
+      body: "「これで七つ目の身体です。地球出航時の署名をまだ書けます。次の器に渡すとき何を照合するか、私が私として証言できた最後の検査記録を送ります。」",
+    },
+    {
+      title: "冷たい季節の遺言執行人",
+      body: "「光の乏しい季節には交代で眠ります。昨夕、百九十年前の隣人を起こし、本人に預けた言葉を返してもらいました。記憶を保った符号表を添えます。」",
+    },
+  ],
+};

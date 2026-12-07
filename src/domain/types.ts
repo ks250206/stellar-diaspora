@@ -16,77 +16,104 @@ export const asBeta = (n: number): Beta => n as Beta;
 
 export type RngState = readonly [number, number, number, number];
 
-export type Resource = Readonly<{
-  industry: number;
-  science: number;
-}>;
+/** Three ship/expedition capability axes (replaces accumulated currency). */
+export interface Stats {
+  readonly industry: number;
+  readonly science: number;
+  readonly habitat: number;
+}
 
-export type Kind = "resource" | "research" | "facility" | "ship" | "policy" | "project";
+export type CardTag =
+  | "mining"
+  | "automation"
+  | "solar"
+  | "habitat_tech"
+  | "gravity"
+  | "ai"
+  | "propulsion"
+  | "optics"
+  | "comm"
+  | "quantum"
+  | "mind"
+  | "materials";
 
-export type TechId = "fusion" | "laser" | "laser_sail" | "antimatter";
+export type CardOrigin = "starter" | "reward" | "evolved";
 
-export type FacilityId =
-  | "moon"
-  | "mine"
-  | "factory"
-  | "lab"
-  | "scope"
-  | "habitat"
-  | "yard"
-  | "archive";
+export type CardArt = "industry" | "science" | "ship" | "drive" | "habitat";
 
-export type HullId = "shuttle" | "scout" | "colony" | "replicator";
+export type CivArchetype = "industrial" | "ai" | "scientific" | "colony" | "digital";
 
-export type PropulsionId = "chemical" | "fusion" | "laser_sail" | "antimatter";
+export type MegastructureId =
+  | "oneill"
+  | "dyson_swarm"
+  | "replicator_net"
+  | "interferometer"
+  | "matrioshka"
+  | "ringworld";
 
-export type PolicyMode = "expand" | "research" | "habitat" | "build" | "archive";
+export type VictoryRoute = "diaspora" | "replicator" | "megastructure" | "transcendence";
 
-export type CardEffect =
-  | { readonly kind: "gain"; readonly resource: Resource }
-  | { readonly kind: "unlock"; readonly techId: TechId }
-  | { readonly kind: "install"; readonly facilityId: FacilityId; readonly solarOnly?: boolean }
-  | {
-      readonly kind: "launch";
-      readonly hullId: HullId;
-      readonly solarSurveyBonus?: Resource;
-    }
-  | { readonly kind: "setPolicy"; readonly policyKind: "charter" | "directive" }
-  | { readonly kind: "startProject"; readonly projectId: "dyson_swarm" };
+export type ResearchTrack = "propulsion" | "hull" | "comms";
 
 export type CardKey =
-  | "industry"
-  | "science"
-  | "shuttle"
-  | "industry3"
-  | "science2"
-  | "moon"
-  | "mine"
-  | "factory"
-  | "scope"
-  | "fusion"
-  | "laser"
+  // Starter deck cards
+  | "orbital_factory"
+  | "construction_bots"
+  | "survey_optics"
+  | "life_support"
+  | "fusion_thruster"
+  | "seed_ai"
+  // Expedition reward cards
+  | "asteroid_miner"
+  | "solar_collector"
+  | "centrifuge_ring"
+  | "autonomous_foundry"
+  | "deep_telescope"
+  | "laser_comm"
   | "laser_sail"
-  | "antimatter"
-  | "scout"
-  | "colony"
-  | "habitat"
-  | "yard"
-  | "probe"
-  | "archive"
-  | "directive"
-  | "charter"
-  | "swarm"
-  | "lab";
+  | "antimatter_drive"
+  | "cryo_ark"
+  | "quantum_core"
+  | "carbon_truss"
+  | "neural_uplink"
+  | "nanoforge"
+  | "archive_vault"
+  | "hazard_shield"
+  | "relay_buoy"
+  // Evolved cards sent back centuries later by planted off-Earth civilizations
+  | "evolved_swarm_mind"
+  | "evolved_star_forge"
+  | "evolved_void_biome"
+  | "evolved_tachyon_math"
+  | "evolved_post_bio"
+  | "evolved_self_seed";
 
 export interface CardDefinition {
+  readonly key: CardKey;
   readonly name: string;
   readonly en: string;
-  readonly kind: Kind;
-  readonly cost: readonly [number, number];
+  readonly origin: CardOrigin;
+  readonly art: CardArt;
+  /** Capability values contributed when slotted into an expedition ship. */
+  readonly stats: Stats;
+  /** Flexible capability bonus automatically applied to the largest deficit on a target. */
+  readonly flex: number;
+  /** Ship mass contribution (heavier builds cruise slightly slower unless offset by propulsion). */
+  readonly mass: number;
+  /** Additive cruise speed bonus in units of c (0 for non-propulsion cards). */
+  readonly speedBonus: number;
+  /** Scan precision gained when spent on Observe action. */
+  readonly scanBonus: number;
+  /** Research points gained when spent on Research action. */
+  readonly researchBonus: number;
+  /** Hazard mitigation rating against dangerous star activity. */
+  readonly hazardShield: number;
+  readonly tags: readonly CardTag[];
+  /** Archetype formed when this card is permanently planted on a settled star. */
+  readonly seedTrait: CivArchetype;
+  /** Candidate evolved cards a planted civilization using this card can transmit back later. */
+  readonly evolvesTo: readonly CardKey[];
   readonly text: string;
-  readonly art: "industry" | "science" | "ship" | "drive" | "habitat";
-  readonly needs?: TechId | "factory" | "yard";
-  readonly effect: CardEffect;
 }
 
 export interface CardInstance {
@@ -94,85 +121,169 @@ export interface CardInstance {
   readonly key: CardKey;
 }
 
-export interface Site {
-  i: number;
-  s: number;
-  hab: boolean;
-  artificialHab: boolean;
-  archive: boolean;
-  industry: number;
-  research: number;
-  survey: boolean;
-  observed: boolean;
-  factory: boolean;
-  yard: boolean;
-  rep: boolean;
-  repStage: number; // 0: none, 1: mining/factory, 2: hab/archive, 3: yard/replicator
-  nextGeneration: boolean;
-  civ: CivilizationId;
-  cool: number;
-  swarm: number;
-  project: boolean;
-  tech: TechId[];
-  slots: number;
-  stagnant: boolean;
-  policies: PolicyMode[];
-  policyCapacity: number;
+export type StarPhenomenon =
+  | "mineral"
+  | "ocean"
+  | "ruins"
+  | "flare"
+  | "library"
+  | "silence"
+  | "binary"
+  | "ice_moon";
+
+export type StarHazard = "none" | "flare" | "debris" | "anomaly" | "gravity_well";
+
+export interface ScanHypothesis {
+  readonly phenomenon: StarPhenomenon;
+  readonly label: string;
+  /** Percentage 0–100 summing to 100 across hypotheses. */
+  readonly probability: number;
 }
+
+export interface StarTruth {
+  readonly phenomenon: StarPhenomenon;
+  readonly hazard: StarHazard;
+  readonly hazardLevel: number; // 0..3
+  readonly req: Stats;
+  readonly richness: number; // 1..3
+  readonly habitable: boolean;
+  readonly rewardPool: readonly CardKey[];
+}
+
+export interface MegastructureRecord {
+  readonly id: MegastructureId;
+  readonly starId: SystemId;
+  /** True local 0..1 progress (e.g. Dyson swarm 0.01 -> 0.1 -> 0.5 -> 1.0, others 0.5 -> 1.0). */
+  progress: number;
+  completed: boolean;
+  startedYear: Year;
+  completedYear?: Year;
+  /**
+   * Progress Earth has received at light speed (DESIGN.md §6.4); null while the news of the
+   * groundbreaking is still in transit. Route progress and the victory check read this.
+   */
+  knownProgress: number | null;
+}
+
+export type StarStatus = "unexplored" | "surveyed" | "settled" | "evolved";
 
 export interface Star {
   readonly id: SystemId;
   readonly name: string;
   readonly en: string;
-  xyz: [number, number, number];
+  readonly xyz: readonly [number, number, number];
   readonly type: "M" | "K" | "G" | "F" | "A";
-  readonly rich: number;
-  readonly habitable: boolean;
-  readonly signal: number;
-  site: Site;
-  known: Site;
+  /** Hidden truth resolved on arrival or revealed gradually by observation. */
+  readonly truth: StarTruth;
+  /** 0 = coarse probabilities, 1 = narrowed probabilities + approximate req, 2 = exact truth known. */
+  scanLevel: 0 | 1 | 2;
+  hypotheses: ScanHypothesis[];
+  status: StarStatus;
+  plantedCards: CardKey[];
+  tags: CardTag[];
+  civId: CivilizationId | null;
+  archetype: CivArchetype | null;
+  selfSustaining: boolean;
+  hasArchive: boolean;
+  /** Opened by a replicator ship rather than an Earth expedition (true local fact). */
+  autoSeeded: boolean;
+  /** Earth year of the last information received from this system. */
   received: Year;
 }
 
+export interface Expedition {
+  readonly id: EventSeq;
+  readonly from: SystemId;
+  readonly to: SystemId;
+  readonly cards: readonly CardInstance[];
+  readonly stats: Stats;
+  readonly flex: number;
+  readonly hazardShield: number;
+  readonly beta: Beta;
+  readonly properYears: number;
+  readonly departure: Year;
+  readonly arrival: Year;
+  readonly report: Year;
+  readonly risky: boolean;
+  arrived: boolean;
+  reported: boolean;
+  /** This ship arrived before an earlier-launched ship to the same star (後発先着). */
+  overtook: boolean;
+  /** A later-launched, faster ship reached the star first; this one can only salvage. */
+  overtaken: boolean;
+  succeeded?: boolean;
+}
+
+export interface PendingOutcome {
+  readonly id: EventSeq;
+  readonly expeditionId: EventSeq;
+  readonly starId: SystemId;
+  readonly outcome: "success" | "partial";
+  readonly overtook: boolean;
+  readonly storyTitle: string;
+  readonly storyBody: string;
+  readonly summary: string;
+  /** 3-option new card rewards (partial outcomes still grant 2–3 lighter/intel options). */
+  readonly rewardOptions: readonly CardKey[];
+  /** Expedition cards eligible to be permanently planted to found/evolve a civilization here. */
+  readonly plantableCards: readonly CardInstance[];
+  readonly canPlant: boolean;
+}
+
+export interface EvolvedGift {
+  readonly id: EventSeq;
+  readonly fromStar: SystemId;
+  readonly civId: CivilizationId;
+  readonly archetype: CivArchetype;
+  readonly cardKey: CardKey;
+  readonly sentYear: Year;
+  readonly receivedYear: Year;
+  readonly title: string;
+  readonly body: string;
+}
+
+export interface Civilization {
+  readonly id: CivilizationId;
+  readonly parent: CivilizationId;
+  readonly home: SystemId;
+  readonly archetype: CivArchetype;
+  readonly foundedYear: Year;
+  readonly seedCard: CardKey;
+  evolvedSent: number;
+  autonomyCount: number;
+}
+
+/**
+ * `arrival`, `mega_step` and `auto_seed` happen at the star in true local time; `report`,
+ * `evolution` and `intel` are light-speed receptions on Earth. `intel` carries news of a
+ * local event (replicator landing, construction step) that Earth did not schedule itself.
+ */
 export type ScheduledEventKind =
   | "arrival"
-  | "tech"
-  | "order"
-  | "policy"
-  | "build"
-  | "transfer"
-  | "notice";
+  | "report"
+  | "evolution"
+  | "mega_step"
+  | "auto_seed"
+  | "intel";
+
+/** What an `intel` reception tells Earth. */
+export type IntelTopic = "auto_seed" | "megastructure";
 
 export interface ScheduledEvent {
   readonly kind: ScheduledEventKind;
   readonly at: Year;
   readonly seq: EventSeq;
-  readonly from: SystemId;
-  readonly to: SystemId;
-  readonly key: CardKey;
-  readonly card: CardInstanceId;
-  readonly auto: boolean;
-  readonly parent: CivilizationId;
-  readonly beta?: Beta;
-  readonly stage?: number;
-  readonly policies?: readonly PolicyMode[];
-  data?: Site;
-  observedIds?: SystemId[];
-  cargoTech?: TechId[];
-}
-
-export interface FlightForecast {
-  readonly id: EventSeq;
-  readonly from: SystemId;
-  readonly to: SystemId;
-  readonly key: CardKey;
-  readonly hull: HullId;
-  readonly propulsion: PropulsionId;
-  readonly beta: Beta;
-  readonly departure: Year;
-  readonly arrival: Year;
-  readonly report: Year;
-  readonly properYears: number;
+  readonly starId: SystemId;
+  readonly expeditionId?: EventSeq;
+  readonly civId?: CivilizationId;
+  readonly megaId?: MegastructureId;
+  readonly cardKey?: CardKey;
+  readonly fromStar?: SystemId;
+  /** Local year a transmission (evolution, intel) left its star. */
+  readonly sentYear?: Year;
+  readonly topic?: IntelTopic;
+  /** Megastructure progress carried by `intel` (0 = groundbreaking, 1 = completion). */
+  readonly progress?: number;
 }
 
 export interface HistoryLine {
@@ -181,158 +292,193 @@ export interface HistoryLine {
   readonly trueEvent?: boolean;
 }
 
-export interface Lineage {
-  readonly id: CivilizationId;
-  readonly parent: CivilizationId;
-  readonly year: Year;
-  readonly home: SystemId;
+export interface ResearchProgress {
+  /** Level 0..3 -> raises base cruise beta (0.10 -> 0.16 -> 0.24 -> 0.35). */
+  propulsion: number;
+  propulsionXp: number;
+  /** Level 0..2 -> raises max cards per expedition (3 -> 4 -> 5) & max concurrent slots (2 -> 3). */
+  hull: number;
+  hullXp: number;
+  /** Level 0..2 -> reduces comm overhead (2.0y -> 0.5y -> 0.1y) & boosts scan accuracy. */
+  comms: number;
+  commsXp: number;
+}
+
+export interface MegastructureRecipe {
+  readonly id: MegastructureId;
+  readonly name: string;
+  readonly en: string;
+  readonly description: string;
+  /** Each inner array is an OR-group; ALL groups must be satisfied (tag-based combo, not fixed card names). */
+  readonly requiredTagGroups: readonly (readonly CardTag[])[];
+  /** Optional prerequisite megastructure already present in the star/network. */
+  readonly requiresMega?: MegastructureId;
+  /** If true, tags are checked across the entire settled network rather than a single star. */
+  readonly networkWide?: boolean;
+  /** Minimum settled stars with the first tag group when networkWide is true. */
+  readonly minStars?: number;
+  /** Power output equivalent in Watts at 100% completion for Kardashev scale. */
+  readonly powerWatts: number;
 }
 
 export type DomainEvent =
   | {
-      readonly kind: "card_played";
+      readonly kind: "expedition_launched";
       readonly year: Year;
-      readonly cardId: CardInstanceId;
-      readonly key: CardKey;
-      readonly target: SystemId;
-    }
-  | { readonly kind: "card_bought"; readonly year: Year; readonly key: CardKey }
-  | {
-      readonly kind: "card_retired";
-      readonly year: Year;
-      readonly cardId: CardInstanceId;
-      readonly key: CardKey;
-    }
-  | {
-      readonly kind: "tech_researched";
-      readonly year: Year;
-      readonly techId: TechId;
-      readonly atSystem: SystemId;
-    }
-  | {
-      readonly kind: "tech_received";
-      readonly year: Year;
-      readonly techId: TechId;
-      readonly atSystem: SystemId;
-    }
-  | {
-      readonly kind: "mission_launched";
-      readonly year: Year;
-      readonly from: SystemId;
+      readonly expeditionId: EventSeq;
       readonly to: SystemId;
-      readonly key: CardKey;
       readonly beta: Beta;
-      readonly auto: boolean;
+      readonly risky: boolean;
     }
   | {
-      readonly kind: "mission_arrived";
+      readonly kind: "star_observed";
       readonly year: Year;
-      readonly to: SystemId;
-      readonly key: CardKey;
-      readonly overtaken: boolean;
+      readonly starId: SystemId;
+      readonly scanLevel: 0 | 1 | 2;
+    }
+  | {
+      readonly kind: "research_progressed";
+      readonly year: Year;
+      readonly track: ResearchTrack;
+      readonly level: number;
+    }
+  | {
+      readonly kind: "card_held";
+      readonly year: Year;
+      readonly cardId: CardInstanceId;
+      readonly held: boolean;
+    }
+  | { readonly kind: "time_jumped"; readonly fromYear: Year; readonly toYear: Year }
+  | {
+      readonly kind: "expedition_arrived";
+      readonly year: Year;
+      readonly expeditionId: EventSeq;
+      readonly starId: SystemId;
+      readonly succeeded: boolean;
+      readonly overtook: boolean;
     }
   | {
       readonly kind: "overtake_arrived";
       readonly year: Year;
-      readonly to: SystemId;
-      readonly key: CardKey;
+      readonly expeditionId: EventSeq;
+      readonly starId: SystemId;
       readonly beta: Beta;
     }
   | {
-      readonly kind: "replicator_stage";
+      readonly kind: "report_received";
       readonly year: Year;
-      readonly to: SystemId;
-      readonly stage: number;
+      readonly outcomeId: EventSeq;
+      readonly starId: SystemId;
+      readonly outcome: "success" | "partial";
     }
   | {
-      readonly kind: "facility_installed";
+      readonly kind: "outcome_resolved";
       readonly year: Year;
-      readonly to: SystemId;
-      readonly key: CardKey;
+      readonly starId: SystemId;
+      readonly rewardKey: CardKey;
+      readonly plantedKey?: CardKey;
     }
   | {
-      readonly kind: "order_queued";
-      readonly year: Year;
-      readonly to: SystemId;
-      readonly key: CardKey;
-    }
-  | {
-      readonly kind: "policy_updated";
-      readonly year: Year;
-      readonly to: SystemId;
-      readonly policies: readonly PolicyMode[];
-    }
-  | {
-      readonly kind: "lineage_branched";
+      readonly kind: "civilization_seeded";
       readonly year: Year;
       readonly civId: CivilizationId;
-      readonly home: SystemId;
+      readonly starId: SystemId;
+      readonly archetype: CivArchetype;
+      readonly cardKey: CardKey;
     }
   | {
-      readonly kind: "discovery_received";
+      readonly kind: "evolution_received";
       readonly year: Year;
-      readonly systemId: SystemId;
-      readonly storyIndex: number;
+      readonly civId: CivilizationId;
+      readonly cardKey: CardKey;
     }
   | {
-      readonly kind: "discovery_resolved";
+      readonly kind: "megastructure_started";
       readonly year: Year;
-      readonly systemId: SystemId;
-      readonly choiceIndex: number;
+      readonly megaId: MegastructureId;
+      readonly starId: SystemId;
     }
   | {
-      readonly kind: "swarm_stage";
+      readonly kind: "megastructure_completed";
       readonly year: Year;
-      readonly systemId: SystemId;
-      readonly capture: number;
+      readonly megaId: MegastructureId;
+      readonly starId: SystemId;
     }
-  | { readonly kind: "site_stagnated"; readonly year: Year; readonly systemId: SystemId }
-  | { readonly kind: "command_transferred"; readonly year: Year; readonly to: SystemId }
-  | { readonly kind: "turn_ended"; readonly year: Year; readonly turn: number }
-  | { readonly kind: "game_ended"; readonly year: Year; readonly won: boolean };
+  | {
+      readonly kind: "auto_seeded";
+      readonly year: Year;
+      readonly fromStar: SystemId;
+      readonly toStar: SystemId;
+      readonly civId: CivilizationId;
+    }
+  | {
+      readonly kind: "intel_received";
+      readonly year: Year;
+      readonly sentYear: Year;
+      readonly starId: SystemId;
+      readonly topic: IntelTopic;
+      readonly megaId?: MegastructureId;
+      readonly progress?: number;
+    }
+  | {
+      readonly kind: "game_ended";
+      readonly year: Year;
+      readonly won: boolean;
+      readonly route: VictoryRoute | null;
+    };
 
 export type Cmd =
-  | { readonly kind: "play"; readonly id: number; readonly target: number }
-  | { readonly kind: "buy"; readonly key: CardKey }
-  | { readonly kind: "retire"; readonly id: number }
-  | { readonly kind: "choice"; readonly n: number }
-  | { readonly kind: "policy"; readonly target: number; readonly policies: readonly PolicyMode[] }
-  | { readonly kind: "end" }
-  | { readonly kind: "command"; readonly target: number };
+  | { readonly kind: "launch"; readonly cardIds: readonly number[]; readonly target: number }
+  | { readonly kind: "observe"; readonly cardId: number; readonly target: number }
+  | { readonly kind: "research"; readonly cardId: number; readonly track: ResearchTrack }
+  | { readonly kind: "hold"; readonly cardId: number }
+  | { readonly kind: "advance" }
+  | {
+      readonly kind: "resolveOutcome";
+      readonly outcomeId: number;
+      readonly rewardIndex: number;
+      readonly plantCardId?: number;
+    }
+  | { readonly kind: "ackGift"; readonly giftId: number; readonly accept: boolean };
 
 export interface GameState {
-  readonly version: 2;
-  readonly scenarioId: "earthless-humanity";
+  readonly version: 3;
+  readonly scenarioId: "stellar-diaspora-2";
   readonly ruleset: "hard-sf";
   readonly seed: number;
   rng: RngState;
-  turn: number;
+  /** Number of planning cycles / decision beats taken. */
+  cycle: number;
   year: Year;
+  readonly deadlineYear: Year;
   serial: number;
   hand: CardInstance[];
+  heldIds: CardInstanceId[];
   deck: CardInstance[];
   discard: CardInstance[];
-  played: CardInstance[];
-  permanent: CardInstance[];
-  retired: CardInstance[];
+  /** Cards currently carried aboard active expeditions (return on report unless planted). */
   transit: CardInstance[];
-  market: (CardKey | null)[];
-  buys: number;
-  retiredThisTurn: boolean;
+  /** Cards permanently planted onto stars to seed civilizations & megastructure combos. */
+  planted: CardInstance[];
   stars: Star[];
+  /** Featured 3 recommended nearby targets (star IDs) refreshed each cycle for quick tactical focus. */
+  featuredTargets: SystemId[];
+  expeditions: Expedition[];
   queue: ScheduledEvent[];
-  reserved: SystemId[];
-  flights: FlightForecast[];
-  waiting: ScheduledEvent[];
-  choices: SystemId[];
+  pendingOutcomes: PendingOutcome[];
+  pendingGifts: EvolvedGift[];
+  civilizations: Civilization[];
+  megastructures: MegastructureRecord[];
+  research: ResearchProgress;
+  /** Evolved & alien cards received over the run. */
+  evolvedReceived: number;
+  overtakes: number;
   history: HistoryLine[];
   commands: Cmd[];
-  chain: boolean;
-  lineages: Lineage[];
-  command: SystemId;
+  growth: { readonly year: Year; readonly count: number }[];
   done: boolean;
-  growth: number[];
-  overtakes: number;
+  won: boolean;
+  victoryRoute: VictoryRoute | null;
 }
 
 export type Transition =
